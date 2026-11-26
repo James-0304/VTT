@@ -1,0 +1,7 @@
+{
+  "name": "QUESTBOARD",
+  "integrations": {
+    "capacitor": {}
+  },
+  "type": "angular"
+}
