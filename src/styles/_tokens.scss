@@ -1,0 +1,32 @@
+:root {
+  --qb-night: #080F2B;
+  --qb-surface-1: #0E1738;
+  --qb-surface-2: #162049;
+  --qb-surface-3: #1F2B5E;
+  --qb-line: #2A3566;
+
+  --qb-flamingo: #FF5CAB;
+  --qb-cyan: #00F0FF;
+  --qb-violet: #BC6FFF;
+  --qb-amber: #FFB86B;
+  --qb-success: #3DFFA2;
+  --qb-danger: #FF4B4B;
+
+  --qb-text: #F2EEFF;
+  --qb-text-muted: #A8B0D6;
+  --qb-text-faint: #7C85B3;
+
+  --qb-font-display: 'Unbounded', 'Arial Black', sans-serif;
+  --qb-font-text: 'Instrument Sans', system-ui, sans-serif;
+  --qb-font-num: 'Spline Sans Mono', ui-monospace, monospace;
+
+  --qb-radius-control: 6px;
+  --qb-radius-panel: 10px;
+  --qb-radius-tray: 14px;
+  --qb-glow-live: 0 0 0 1px var(--qb-cyan), 0 0 16px rgb(0 240 255 / 0.45);
+  --qb-focus-ring: 0 0 0 3px rgb(0 240 255 / 0.35);
+  --qb-shadow-raised: 4px 4px 0 #04081A;
+  --qb-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+$horizon: linear-gradient(180deg, #080F2B 0%, #3A1B6B 38%, #BC6FFF 58%, #FF5CAB 76%, #FFB86B 100%);

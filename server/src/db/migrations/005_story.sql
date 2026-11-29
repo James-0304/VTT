@@ -1,0 +1,64 @@
+CREATE TABLE IF NOT EXISTS scenes (
+  id               BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id      BIGINT UNSIGNED NOT NULL,
+  chapter_id       BIGINT UNSIGNED NULL,
+  title            VARCHAR(150) NOT NULL,
+  description      TEXT NULL,
+  location_text    VARCHAR(255) NULL,
+  environment_text VARCHAR(255) NULL,
+  image_url        VARCHAR(500) NULL,
+  status           ENUM('draft','published') NOT NULL DEFAULT 'draft',
+  position         SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
+  FOREIGN KEY (chapter_id)  REFERENCES chapters(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS npcs (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id   BIGINT UNSIGNED NOT NULL,
+  name          VARCHAR(100) NOT NULL,
+  portrait_url  VARCHAR(500) NULL,
+  summary       TEXT NULL,
+  background    TEXT NULL,
+  relationships TEXT NULL,
+  is_revealed   TINYINT(1) NOT NULL DEFAULT 0,
+  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS scene_npcs (
+  scene_id BIGINT UNSIGNED NOT NULL,
+  npc_id   BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (scene_id, npc_id),
+  FOREIGN KEY (scene_id) REFERENCES scenes(id) ON DELETE CASCADE,
+  FOREIGN KEY (npc_id)   REFERENCES npcs(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS story_events (
+  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id BIGINT UNSIGNED NOT NULL,
+  scene_id    BIGINT UNSIGNED NULL,
+  quest_id    BIGINT UNSIGNED NULL,
+  session_id  BIGINT UNSIGNED NULL,
+  title       VARCHAR(150) NOT NULL,
+  description TEXT NULL,
+  is_public   TINYINT(1) NOT NULL DEFAULT 1,
+  occurred_at DATETIME NULL,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
+  FOREIGN KEY (scene_id)    REFERENCES scenes(id) ON DELETE SET NULL,
+  FOREIGN KEY (quest_id)    REFERENCES quests(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS gm_notes (
+  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  campaign_id BIGINT UNSIGNED NOT NULL,
+  author_id   BIGINT UNSIGNED NOT NULL,
+  title       VARCHAR(150) NULL,
+  body        TEXT NOT NULL,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
+  FOREIGN KEY (author_id)   REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

@@ -1,3 +1,6 @@
 export const environment = {
-  production: true
+  production: true,
+  apiUrl: '/api/v1',
+  socketUrl: '',
+  assetBaseUrl: '',
 };
