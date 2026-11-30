@@ -99,6 +99,7 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
               <a [routerLink]="['/campaigns', c.id, 'quests']" class="qb-btn qb-btn-primary py-1 px-3" style="min-height: 36px;">
                 Quest Board
               </a>
+              <qb-button variant="danger" (clicked)="deleteCampaign(c.id, c.title)">Delete</qb-button>
             </div>
           </div>
         </qb-panel>
@@ -174,6 +175,13 @@ export class GmCampaignsPage implements OnInit {
       this.api.patch(`/campaigns/${c.id}/recruitment`, { recruitmentOpen: !c.recruitment_open })
     );
     this.toast.success('Recruitment updated');
+    await this.load();
+  }
+
+  async deleteCampaign(id: number, title: string): Promise<void> {
+    if (!confirm(`Delete "${title}" permanently? This cannot be undone.`)) return;
+    await firstValueFrom(this.api.delete(`/campaigns/${id}`));
+    this.toast.success('Campaign deleted');
     await this.load();
   }
 }
