@@ -25,7 +25,7 @@ export async function processDueReminders(): Promise<number> {
       await conn.execute(`UPDATE reminders SET sent_at = UTC_TIMESTAMP() WHERE id = ?`, [rem.id]);
 
       const [members] = await conn.execute<RowDataPacket[]>(
-        `SELECT u.id AS user_id, u.email, u.notify_email, u.notify_in_app, p.display_name
+        `SELECT u.id AS user_id, u.email, p.notify_email, p.notify_in_app, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
          WHERE u.id IN (

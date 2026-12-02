@@ -232,7 +232,7 @@ export async function createSession(
     }
 
     const [members] = await conn.execute<RowDataPacket[]>(
-      `SELECT u.id AS user_id, u.email, u.notify_email, p.display_name
+      `SELECT u.id AS user_id, u.email, p.notify_email, p.display_name
        FROM campaign_members cm
        JOIN users u ON u.id = cm.user_id
        LEFT JOIN profiles p ON p.user_id = u.id
@@ -513,7 +513,7 @@ export async function sendSessionEmailReminder(
 
   const targetUsers = sendToParty
     ? await query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.notify_email, p.display_name
+        `SELECT u.id, u.email, p.notify_email, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
          WHERE u.id IN (
@@ -524,7 +524,7 @@ export async function sendSessionEmailReminder(
         [campaignId, campaignId]
       )
     : await query<RowDataPacket[]>(
-        `SELECT u.id, u.email, u.notify_email, p.display_name
+        `SELECT u.id, u.email, p.notify_email, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
          WHERE u.id = ?`,
