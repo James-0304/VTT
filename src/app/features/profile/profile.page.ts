@@ -58,6 +58,19 @@ import { QbButtonComponent } from '../../shared/components/qb-button.component';
                   <label class="qb-field-label" for="prof-gm">GM experience notes</label>
                   <textarea id="prof-gm" rows="2" class="qb-input" formControlName="gmExperienceNotes"></textarea>
                 </div>
+                <div class="col-12 pt-2 border-top" style="border-color: var(--qb-line) !important;">
+                  <div class="qb-field-label">Session notifications &amp; reminders</div>
+                  <div class="d-flex flex-wrap gap-4">
+                    <label class="d-inline-flex align-items-center gap-2 qb-small" style="cursor: pointer;">
+                      <input type="checkbox" formControlName="notifyEmail" />
+                      <span>Email reminders (24h &amp; 1h before session + schedule updates)</span>
+                    </label>
+                    <label class="d-inline-flex align-items-center gap-2 qb-small" style="cursor: pointer;">
+                      <input type="checkbox" formControlName="notifyInApp" />
+                      <span>In-app notifications</span>
+                    </label>
+                  </div>
+                </div>
               </div>
               <div class="mt-3">
                 <qb-button type="submit" variant="primary" [loading]="savingProfile()">Save profile</qb-button>
@@ -135,6 +148,8 @@ export class ProfilePage implements OnInit {
     playstyle: [''],
     bio: [''],
     gmExperienceNotes: [''],
+    notifyEmail: [true],
+    notifyInApp: [true],
   });
 
   async ngOnInit(): Promise<void> {
@@ -153,6 +168,8 @@ export class ProfilePage implements OnInit {
       playstyle: me.playstyle || '',
       bio: me.bio || '',
       gmExperienceNotes: me.gm_experience_notes || '',
+      notifyEmail: Boolean(me.notify_email ?? true),
+      notifyInApp: Boolean(me.notify_in_app ?? true),
     });
     this.selectedSystems.set(new Set((me.preferredSystems || []).map((s) => s.id)));
     this.selectedGenres.set(new Set((me.preferredGenres || []).map((g) => g.id)));
@@ -181,7 +198,13 @@ export class ProfilePage implements OnInit {
     this.savingProfile.set(true);
     try {
       const val = this.profileForm.getRawValue();
-      await firstValueFrom(this.api.patch('/me', { timeZone: val.timeZone }));
+      await firstValueFrom(
+        this.api.patch('/me', {
+          timeZone: val.timeZone,
+          notifyEmail: val.notifyEmail,
+          notifyInApp: val.notifyInApp,
+        })
+      );
       await firstValueFrom(
         this.api.patch('/me/profile', {
           displayName: val.displayName,

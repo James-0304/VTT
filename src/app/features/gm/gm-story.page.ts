@@ -7,11 +7,12 @@ import { Campaign, Npc, Scene } from '../../core/models/api.models';
 import { QbPanelComponent } from '../../shared/components/qb-panel.component';
 import { QbButtonComponent } from '../../shared/components/qb-button.component';
 import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.component';
+import { QbIconComponent } from '../../shared/components/qb-icon.component';
 
 @Component({
   selector: 'app-gm-story-page',
   standalone: true,
-  imports: [ReactiveFormsModule, QbPanelComponent, QbButtonComponent, QbStatusChipComponent],
+  imports: [ReactiveFormsModule, QbPanelComponent, QbButtonComponent, QbStatusChipComponent, QbIconComponent],
   template: `
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
       <h1 class="qb-h1 mb-0">Story, Scenes &amp; GM Notes</h1>
@@ -26,13 +27,17 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
       <div class="col-lg-7">
         <qb-panel title="Create scene" class="d-block mb-4">
           <form [formGroup]="sceneForm" (ngSubmit)="createScene()" class="row g-3">
-            <div class="col-md-6">
+            <div class="col-md-4">
               <label class="qb-field-label" for="sc-title">Scene title</label>
               <input id="sc-title" class="qb-input" formControlName="title" placeholder="The Velvet Arcade" />
             </div>
-            <div class="col-md-6">
+            <div class="col-md-4">
               <label class="qb-field-label" for="sc-loc">Location</label>
               <input id="sc-loc" class="qb-input" formControlName="locationText" placeholder="Boulevard District" />
+            </div>
+            <div class="col-md-4">
+              <label class="qb-field-label" for="sc-env">Atmosphere / Mood</label>
+              <input id="sc-env" class="qb-input" formControlName="environmentText" placeholder="Heavy rain, dim lamps" />
             </div>
             <div class="col-12">
               <label class="qb-field-label" for="sc-desc">Narration text</label>
@@ -45,16 +50,33 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
         </qb-panel>
 
         <qb-panel title="Scenes">
-          <div class="d-flex flex-column gap-2">
+          <div class="d-flex flex-column gap-3">
             @for (sc of scenes(); track sc.id) {
               <div class="p-3 rounded" style="background: var(--qb-surface-2); border: 1px solid var(--qb-line);">
-                <div class="d-flex justify-content-between align-items-center mb-1">
-                  <strong>{{ sc.title }}</strong>
-                  <div class="d-flex align-items-center gap-2">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                  <div>
+                    <strong>{{ sc.title }}</strong>
+                    @if (sc.location_text || sc.environment_text) {
+                      <div class="qb-caption" style="color: var(--qb-cyan);">
+                        {{ sc.location_text }}{{ sc.environment_text ? ' · ' + sc.environment_text : '' }}
+                      </div>
+                    }
+                  </div>
+                  <div class="d-flex flex-wrap align-items-center gap-2">
                     <qb-status-chip [status]="sc.status === 'published' ? 'active' : 'draft'" [customLabel]="sc.status" />
+                    <label class="qb-btn qb-btn-secondary py-1 px-2 mb-0 qb-small" style="min-height: 36px; cursor: pointer;">
+                      <qb-icon name="image" [size]="15" />
+                      {{ uploadingSceneId() === sc.id ? 'Uploading...' : 'Upload art' }}
+                      <input type="file" accept="image/*" hidden (change)="uploadSceneImage(sc.id, $event)" />
+                    </label>
                     <qb-button variant="gm" (clicked)="publishScene(sc.id)">Publish scene</qb-button>
                   </div>
                 </div>
+                @if (sc.image_url) {
+                  <div class="qb-cover-16x9 mb-2" style="max-height: 180px;">
+                    <img [src]="api.resolveAssetUrl(sc.image_url)" [alt]="sc.title" />
+                  </div>
+                }
                 <p class="qb-small mb-0" style="color: var(--qb-text-muted);">{{ sc.description }}</p>
               </div>
             }
@@ -96,7 +118,7 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
   `,
 })
 export class GmStoryPage implements OnInit {
-  private readonly api = inject(ApiService);
+  readonly api = inject(ApiService);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
 
@@ -105,10 +127,12 @@ export class GmStoryPage implements OnInit {
   readonly scenes = signal<Scene[]>([]);
   readonly npcs = signal<Npc[]>([]);
   readonly notes = signal<Array<{ id: number; title: string | null; body: string }>>([]);
+  readonly uploadingSceneId = signal<number | null>(null);
 
   readonly sceneForm = this.fb.nonNullable.group({
     title: ['', Validators.required],
     locationText: [''],
+    environmentText: [''],
     description: [''],
   });
 
@@ -155,9 +179,24 @@ export class GmStoryPage implements OnInit {
     await firstValueFrom(
       this.api.post(`/campaigns/${this.campaignId()}/scenes`, this.sceneForm.getRawValue())
     );
-    this.sceneForm.reset({ title: '', locationText: '', description: '' });
+    this.sceneForm.reset({ title: '', locationText: '', environmentText: '', description: '' });
     this.toast.success('Scene saved');
     await this.loadAll();
+  }
+
+  async uploadSceneImage(sceneId: number, event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    this.uploadingSceneId.set(sceneId);
+    try {
+      await firstValueFrom(this.api.upload(`/scenes/${sceneId}/image`, file));
+      this.toast.success('Scene image uploaded');
+      await this.loadAll();
+    } finally {
+      this.uploadingSceneId.set(null);
+      input.value = '';
+    }
   }
 
   async publishScene(id: number): Promise<void> {

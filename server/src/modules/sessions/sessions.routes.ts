@@ -19,6 +19,7 @@ import {
   recordAttendance,
   rescheduleSession,
   saveSessionSummary,
+  sendSessionEmailReminder,
   setAvailability,
   transitionSessionState,
 } from './sessions.service';
@@ -211,6 +212,16 @@ sessionsRouter.put(
   asyncHandler(async (req, res) => {
     const id = parseIdParam(req.params.id);
     ok(res, await saveSessionSummary(id, req.user!.id, req.body.summary));
+  })
+);
+
+sessionsRouter.post(
+  '/sessions/:id/email-reminder',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const id = parseIdParam(req.params.id);
+    const sendToParty = Boolean((req.body as { party?: boolean })?.party);
+    ok(res, await sendSessionEmailReminder(id, req.user!.id, sendToParty));
   })
 );
 

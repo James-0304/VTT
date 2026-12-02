@@ -92,6 +92,11 @@ import { QbIconComponent } from '../../shared/components/qb-icon.component';
             <div class="col-md-6 col-lg-4">
               <article class="qb-panel h-100 d-flex flex-column justify-content-between">
                 <div>
+                  @if (c.cover_url) {
+                    <div class="qb-cover-16x9 mb-3">
+                      <img [src]="api.resolveAssetUrl(c.cover_url)" [alt]="c.title" />
+                    </div>
+                  }
                   <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
                     <qb-status-chip [status]="c.status" />
                     <button
@@ -137,7 +142,7 @@ import { QbIconComponent } from '../../shared/components/qb-icon.component';
 })
 export class DiscoverPage implements OnInit {
   private readonly fb = inject(FormBuilder);
-  private readonly api = inject(ApiService);
+  readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
 
   readonly systems = signal<LookupItem[]>([]);

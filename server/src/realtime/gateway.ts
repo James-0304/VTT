@@ -62,6 +62,15 @@ const kickSchema = z.object({
   userId: z.number().int().positive(),
 });
 
+const muteSchema = z.object({
+  userId: z.number().int().positive(),
+  muted: z.boolean(),
+});
+
+const lockChatSchema = z.object({
+  locked: z.boolean(),
+});
+
 const boardMoveSchema = z.object({
   tokenId: z.number().int().positive(),
   x: z.number().min(0).max(5000),
@@ -97,6 +106,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
 
   // Track online participants per session with 15s disconnect grace period
   const sessionPresence = new Map<number, Map<number, { userId: number; username: string; displayName: string; isOwner: boolean; socketCount: number }>>();
+  const sessionMuted = new Map<number, Set<number>>();
   const disconnectTimers = new Map<string, NodeJS.Timeout>();
   const chatRateBuckets = new Map<number, number[]>();
 
@@ -124,11 +134,13 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
     const getParticipantsList = (sessionId: number) => {
       const map = sessionPresence.get(sessionId);
       if (!map) return [];
+      const mutedSet = sessionMuted.get(sessionId);
       return Array.from(map.values()).map(({ userId, username, displayName, isOwner }) => ({
         userId,
         username,
         displayName,
         isOwner,
+        muted: mutedSet?.has(userId) ?? false,
         status: 'online',
       }));
     };
@@ -276,6 +288,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           username: state.user.username,
           displayName,
           isOwner,
+          muted: sessionMuted.get(sessionId)?.has(state.user.id) ?? false,
           status: 'online',
         });
 
@@ -296,22 +309,21 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           return ackErr(ack, 'NOT_IN_ROOM', 'Join a session room first.');
         }
 
-        const whisperCond = state.isOwner
-          ? ''
-          : "AND (cm.channel <> 'gm_whisper' OR cm.recipient_id = ? OR cm.user_id = ?)";
-        const chatParams: unknown[] = [sessionId];
-        if (!state.isOwner) chatParams.push(state.user.id, state.user.id);
-        chatParams.push(parsed.data.lastChatId);
+        const whisperCond = "AND (cm.channel <> 'gm_whisper' OR cm.recipient_id = ? OR cm.user_id = ?)";
+        const chatParams: unknown[] = [sessionId, state.user.id, state.user.id, parsed.data.lastChatId];
 
         const missedChat = await query<RowDataPacket[]>(
           `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id,
                   IF(cm.is_removed = 1, '[message removed]', cm.body) AS body,
                   cm.is_removed, cm.created_at,
-                  u.username, p.display_name, ch.name AS character_name
+                  u.username, p.display_name, ch.name AS character_name,
+                  ru.username AS recipient_username, rp.display_name AS recipient_display_name
            FROM chat_messages cm
            JOIN users u ON u.id = cm.user_id
            JOIN profiles p ON p.user_id = u.id
            LEFT JOIN characters ch ON ch.id = cm.character_id
+           LEFT JOIN users ru ON ru.id = cm.recipient_id
+           LEFT JOIN profiles rp ON rp.user_id = ru.id
            WHERE cm.session_id = ? ${whisperCond} AND cm.id > ?
            ORDER BY cm.id ASC LIMIT 200`,
           chatParams
@@ -361,6 +373,21 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const parsed = chatSendSchema.safeParse(raw);
         if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid message.');
 
+        if (!state.isOwner) {
+          if (sessionMuted.get(state.sessionId)?.has(state.user.id)) {
+            return ackErr(ack, 'MUTED', 'You are currently muted by the Game Master.');
+          }
+          const lockRows = await query<RowDataPacket[]>(
+            `SELECT gr.chat_locked FROM sessions s
+             JOIN game_rooms gr ON gr.id = s.room_id
+             WHERE s.id = ?`,
+            [state.sessionId]
+          );
+          if (lockRows[0] && Number(lockRows[0].chat_locked) === 1) {
+            return ackErr(ack, 'CHAT_LOCKED', 'Room chat is currently locked by the Game Master.');
+          }
+        }
+
         // Backpressure: max 5 messages per 3 seconds
         const now = Date.now();
         const bucket = (chatRateBuckets.get(state.user.id) ?? []).filter((t) => now - t < 3000);
@@ -380,7 +407,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         );
 
         const rows = await query<RowDataPacket[]>(
-          `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.body, cm.is_removed, cm.created_at,
+          `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id, cm.body, cm.is_removed, cm.created_at,
                   u.username, p.display_name, ch.name AS character_name
            FROM chat_messages cm
            JOIN users u ON u.id = cm.user_id
@@ -398,23 +425,47 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
       }
     });
 
-    socket.on('chat:whisper', async (raw, ack) => {
+    const handleDirectMessage = async (raw: unknown, ack: unknown) => {
       try {
-        if (!state.sessionId) return ackErr(ack, 'NOT_IN_ROOM', 'Join a session room first.');
-        if (!state.isOwner) return ackErr(ack, 'NOT_CAMPAIGN_OWNER', 'Only the GM can send GM whispers.');
+        if (!state.sessionId || !state.campaignId) {
+          return ackErr(ack, 'NOT_IN_ROOM', 'Join a session room first.');
+        }
+        if (!state.isOwner && sessionMuted.get(state.sessionId)?.has(state.user.id)) {
+          return ackErr(ack, 'MUTED', 'You are currently muted by the Game Master.');
+        }
         const parsed = chatWhisperSchema.safeParse(raw);
-        if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid whisper payload.');
+        if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid direct message payload.');
+        if (parsed.data.recipientId === state.user.id) {
+          return ackErr(ack, 'VALIDATION_ERROR', 'Cannot send a direct message to yourself.');
+        }
+
+        const recipientRows = await query<RowDataPacket[]>(
+          `SELECT u.id FROM users u
+           WHERE u.id = ? AND (
+             u.id = (SELECT owner_id FROM campaigns WHERE id = ?)
+             OR EXISTS (SELECT 1 FROM campaign_members cm WHERE cm.campaign_id = ? AND cm.user_id = u.id AND cm.status = 'active')
+           )`,
+          [parsed.data.recipientId, state.campaignId, state.campaignId]
+        );
+        if (recipientRows.length === 0) {
+          return ackErr(ack, 'NOT_MEMBER', 'Recipient is not part of this campaign.');
+        }
 
         const res = await execute(
-          `INSERT INTO chat_messages (session_id, user_id, channel, recipient_id, body)
-           VALUES (?, ?, 'gm_whisper', ?, ?)`,
-          [state.sessionId, state.user.id, parsed.data.recipientId, parsed.data.body]
+          `INSERT INTO chat_messages (session_id, user_id, character_id, channel, recipient_id, body)
+           VALUES (?, ?, ?, 'gm_whisper', ?, ?)`,
+          [state.sessionId, state.user.id, state.characterId ?? null, parsed.data.recipientId, parsed.data.body]
         );
         const rows = await query<RowDataPacket[]>(
-          `SELECT cm.*, u.username, p.display_name
+          `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id, cm.body, cm.is_removed, cm.created_at,
+                  u.username, p.display_name, ch.name AS character_name,
+                  ru.username AS recipient_username, rp.display_name AS recipient_display_name
            FROM chat_messages cm
            JOIN users u ON u.id = cm.user_id
            JOIN profiles p ON p.user_id = u.id
+           LEFT JOIN characters ch ON ch.id = cm.character_id
+           LEFT JOIN users ru ON ru.id = cm.recipient_id
+           LEFT JOIN profiles rp ON rp.user_id = ru.id
            WHERE cm.id = ?`,
           [res.insertId]
         );
@@ -424,7 +475,10 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
       } catch (err) {
         ackErr(ack, 'INTERNAL_ERROR', (err as Error).message);
       }
-    });
+    };
+
+    socket.on('chat:whisper', handleDirectMessage);
+    socket.on('chat:dm', handleDirectMessage);
 
     socket.on('chat:remove', async (raw, ack) => {
       try {
@@ -558,6 +612,50 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
       });
     }
 
+    socket.on('room:lock_chat', async (raw, ack) => {
+      try {
+        if (!state.sessionId || !state.campaignId || !state.isOwner) {
+          return ackErr(ack, 'NOT_CAMPAIGN_OWNER', 'Only the GM can lock or unlock room chat.');
+        }
+        const parsed = lockChatSchema.safeParse(raw);
+        if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid lock_chat payload.');
+        await execute(`UPDATE game_rooms SET chat_locked = ? WHERE campaign_id = ?`, [
+          parsed.data.locked ? 1 : 0,
+          state.campaignId,
+        ]);
+        io.to(`session:${state.sessionId}`).emit('room:chat_locked', {
+          chatLocked: parsed.data.locked,
+        });
+        ackOk(ack, { chatLocked: parsed.data.locked });
+      } catch (err) {
+        ackErr(ack, 'INTERNAL_ERROR', (err as Error).message);
+      }
+    });
+
+    socket.on('participant:mute', async (raw, ack) => {
+      try {
+        if (!state.sessionId || !state.isOwner) {
+          return ackErr(ack, 'NOT_CAMPAIGN_OWNER', 'Only the GM can mute participants.');
+        }
+        const parsed = muteSchema.safeParse(raw);
+        if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid mute payload.');
+        if (!sessionMuted.has(state.sessionId)) {
+          sessionMuted.set(state.sessionId, new Set());
+        }
+        const set = sessionMuted.get(state.sessionId)!;
+        if (parsed.data.muted) set.add(parsed.data.userId);
+        else set.delete(parsed.data.userId);
+
+        io.to(`session:${state.sessionId}`).emit('participant:muted', {
+          userId: parsed.data.userId,
+          muted: parsed.data.muted,
+        });
+        ackOk(ack, { userId: parsed.data.userId, muted: parsed.data.muted });
+      } catch (err) {
+        ackErr(ack, 'INTERNAL_ERROR', (err as Error).message);
+      }
+    });
+
     socket.on('participant:kick', async (raw, ack) => {
       try {
         if (!state.sessionId || !state.isOwner) {
@@ -566,8 +664,14 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const parsed = kickSchema.safeParse(raw);
         if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid userId.');
 
-        io.to(`session:${state.sessionId}`).emit('participant:kicked', {
+        sessionPresence.get(state.sessionId)?.delete(parsed.data.userId);
+        io.to(`session:${state.sessionId}`).emit('presence:update', {
           userId: parsed.data.userId,
+          status: 'offline',
+        });
+        io.to(`user:${parsed.data.userId}`).emit('participant:kicked', {
+          userId: parsed.data.userId,
+          sessionId: state.sessionId,
         });
         const targetSockets = await io.in(`user:${parsed.data.userId}`).fetchSockets();
         for (const ts of targetSockets) {

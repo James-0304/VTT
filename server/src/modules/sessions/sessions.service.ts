@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
+import { sendMail } from '../../lib/mailer';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
 import { createNotification } from '../notifications/notifications.service';
 
@@ -231,7 +232,11 @@ export async function createSession(
     }
 
     const [members] = await conn.execute<RowDataPacket[]>(
-      `SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
+      `SELECT u.id AS user_id, u.email, u.notify_email, p.display_name
+       FROM campaign_members cm
+       JOIN users u ON u.id = cm.user_id
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE cm.campaign_id = ? AND cm.status = 'active'`,
       [campaignId]
     );
     for (const m of members) {
@@ -246,10 +251,21 @@ export async function createSession(
         conn
       );
     }
-    return id;
+    return { id, members };
   });
 
-  return getSessionDetail(sessionId, userId);
+  const startsAtText = start.toUTCString();
+  for (const m of sessionId.members) {
+    if (Number(m.notify_email ?? 1) === 1 && m.email) {
+      await sendMail(
+        String(m.email),
+        `[QuestBoard] Session Scheduled: ${input.title}`,
+        `Hi ${m.display_name || 'Adventurer'},\n\nA new session "${input.title}" has been scheduled for ${startsAtText}.\n\nOpen QuestBoard -> Schedule to RSVP and receive reminders.`
+      ).catch((err) => console.error('[sessions] schedule email error:', err));
+    }
+  }
+
+  return getSessionDetail(sessionId.id, userId);
 }
 
 export async function getSessionDetail(
@@ -484,22 +500,65 @@ export async function saveSessionSummary(sessionId: number, userId: number, summ
   return getSessionDetail(sessionId, userId);
 }
 
+export async function sendSessionEmailReminder(
+  sessionId: number,
+  userId: number,
+  sendToParty = false
+) {
+  const session = await getSessionDetail(sessionId, userId);
+  const campaignId = Number(session.campaign_id);
+  if (sendToParty) {
+    await requireCampaignOwner(campaignId, userId);
+  }
+
+  const targetUsers = sendToParty
+    ? await query<RowDataPacket[]>(
+        `SELECT u.id, u.email, u.notify_email, p.display_name
+         FROM users u
+         LEFT JOIN profiles p ON p.user_id = u.id
+         WHERE u.id IN (
+           SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'
+           UNION
+           SELECT owner_id FROM campaigns WHERE id = ?
+         )`,
+        [campaignId, campaignId]
+      )
+    : await query<RowDataPacket[]>(
+        `SELECT u.id, u.email, u.notify_email, p.display_name
+         FROM users u
+         LEFT JOIN profiles p ON p.user_id = u.id
+         WHERE u.id = ?`,
+        [userId]
+      );
+
+  const startsAt = new Date(session.starts_at).toUTCString();
+  let emailedCount = 0;
+
+  for (const u of targetUsers) {
+    if (sendToParty && Number(u.notify_email ?? 1) !== 1) continue;
+    if (!u.email) continue;
+    await sendMail(
+      String(u.email),
+      `[QuestBoard] Session Reminder: ${session.title}`,
+      `Hi ${u.display_name || 'Adventurer'},\n\nReminder for "${session.title}" in campaign "${session.campaign_title}".\nStarts: ${startsAt}\n\nOpen QuestBoard -> Schedule to confirm availability or enter the Game Room.`
+    );
+    emailedCount++;
+  }
+
+  return { sent: true, emailedCount, startsAt };
+}
+
 export async function getSessionChatHistory(
   sessionId: number,
   userId: number,
   before?: number,
   limit = 50
 ) {
-  const session = await getSessionDetail(sessionId, userId);
+  await getSessionDetail(sessionId, userId);
   const cursorCond = before ? 'AND cm.id < ?' : '';
-  const whisperCond = session.isOwner
-    ? ''
-    : "AND (cm.channel <> 'gm_whisper' OR cm.recipient_id = ? OR cm.user_id = ?)";
+  const whisperCond = "AND (cm.channel <> 'gm_whisper' OR cm.recipient_id = ? OR cm.user_id = ?)";
 
-  const params: unknown[] = [sessionId];
-  if (!session.isOwner) {
-    params.push(userId, userId);
-  }
+  const params: unknown[] = [sessionId, userId, userId];
   if (before) {
     params.push(before);
   }
@@ -510,11 +569,14 @@ export async function getSessionChatHistory(
             IF(cm.is_removed = 1, '[message removed]', cm.body) AS body,
             cm.is_removed, cm.created_at,
             u.username, p.display_name, p.avatar_url,
-            ch.name AS character_name
+            ch.name AS character_name,
+            ru.username AS recipient_username, rp.display_name AS recipient_display_name
      FROM chat_messages cm
      JOIN users u ON u.id = cm.user_id
      JOIN profiles p ON p.user_id = u.id
      LEFT JOIN characters ch ON ch.id = cm.character_id
+     LEFT JOIN users ru ON ru.id = cm.recipient_id
+     LEFT JOIN profiles rp ON rp.user_id = ru.id
      WHERE cm.session_id = ? ${whisperCond} ${cursorCond}
      ORDER BY cm.id DESC
      LIMIT ?`,

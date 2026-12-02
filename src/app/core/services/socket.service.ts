@@ -10,6 +10,7 @@ export interface RoomParticipant {
   username: string;
   displayName: string;
   isOwner: boolean;
+  muted?: boolean;
   status: 'online' | 'offline';
 }
 
@@ -51,6 +52,8 @@ export class SocketService {
   readonly chatMessages = signal<ChatMessage[]>([]);
   readonly diceRolls = signal<DiceRoll[]>([]);
   readonly liveNotifications = signal<NotificationItem[]>([]);
+  readonly chatLocked = signal(false);
+  readonly kickedSessionId = signal<number | null>(null);
 
   connect(): void {
     const token = this.auth.accessToken();
@@ -95,6 +98,7 @@ export class SocketService {
       this.roomState.set(state);
       this.activeScene.set(state.activeScene);
       this.sessionStatus.set(state.session.status);
+      this.chatLocked.set(Boolean(state.session.chatLocked));
       this.participants.set(state.participants);
       this.chatMessages.set(state.recentChat);
       this.diceRolls.set(state.recentRolls);
@@ -138,6 +142,25 @@ export class SocketService {
       this.sessionStatus.set(status);
     });
 
+    this.socket.on('room:chat_locked', ({ chatLocked }: { chatLocked: boolean }) => {
+      this.chatLocked.set(chatLocked);
+    });
+
+    this.socket.on('participant:muted', ({ userId, muted }: { userId: number; muted: boolean }) => {
+      this.participants.update((list) =>
+        list.map((p) => (p.userId === userId ? { ...p, muted } : p))
+      );
+    });
+
+    this.socket.on('participant:kicked', ({ userId, sessionId }: { userId: number; sessionId?: number }) => {
+      const me = this.auth.currentUser()?.id;
+      if (me && Number(me) === Number(userId)) {
+        this.kickedSessionId.set(sessionId ?? this.activeSessionId ?? -1);
+        this.activeSessionId = null;
+        this.roomState.set(null);
+      }
+    });
+
     this.socket.on('notification:new', (notif: NotificationItem) => {
       this.liveNotifications.update((list) => [notif, ...list]);
       this.toast.info(notif.title, notif.body ?? undefined);
@@ -173,11 +196,13 @@ export class SocketService {
 
   async joinRoom(sessionId: number, password?: string): Promise<RoomState> {
     this.connect();
+    this.kickedSessionId.set(null);
     this.activeSessionId = sessionId;
     const state = await this.emitWithAck<RoomState>('room:join', { sessionId, password });
     this.roomState.set(state);
     this.activeScene.set(state.activeScene);
     this.sessionStatus.set(state.session.status);
+    this.chatLocked.set(Boolean(state.session.chatLocked));
     this.participants.set(state.participants);
     this.chatMessages.set(state.recentChat);
     this.diceRolls.set(state.recentRolls);
@@ -190,14 +215,31 @@ export class SocketService {
     }
     this.activeSessionId = null;
     this.roomState.set(null);
+    this.chatLocked.set(false);
   }
 
   sendChat(channel: 'ic' | 'ooc', body: string, characterId?: number | null) {
     return this.emitWithAck<ChatMessage>('chat:send', { channel, body, characterId });
   }
 
+  sendDirectMessage(recipientId: number, body: string) {
+    return this.emitWithAck<ChatMessage>('chat:dm', { recipientId, body });
+  }
+
   removeChat(messageId: number) {
     return this.emitWithAck('chat:remove', { messageId });
+  }
+
+  lockChat(locked: boolean) {
+    return this.emitWithAck<{ chatLocked: boolean }>('room:lock_chat', { locked });
+  }
+
+  muteParticipant(userId: number, muted: boolean) {
+    return this.emitWithAck<{ userId: number; muted: boolean }>('participant:mute', { userId, muted });
+  }
+
+  kickParticipant(userId: number) {
+    return this.emitWithAck<{ kicked: number }>('participant:kick', { userId });
   }
 
   rollDice(formula: string, label?: string | null, visibility: 'public' | 'gm_only' = 'public') {

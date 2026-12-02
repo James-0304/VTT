@@ -261,6 +261,8 @@ export interface ChatMessage {
   character_id: number | null;
   channel: 'ic' | 'ooc' | 'gm_whisper' | 'system';
   recipient_id: number | null;
+  recipient_username?: string | null;
+  recipient_display_name?: string | null;
   body: string;
   is_removed: number | boolean;
   created_at: string;

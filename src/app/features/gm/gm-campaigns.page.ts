@@ -8,11 +8,12 @@ import { Campaign, LookupItem } from '../../core/models/api.models';
 import { QbPanelComponent } from '../../shared/components/qb-panel.component';
 import { QbButtonComponent } from '../../shared/components/qb-button.component';
 import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.component';
+import { QbIconComponent } from '../../shared/components/qb-icon.component';
 
 @Component({
   selector: 'app-gm-campaigns-page',
   standalone: true,
-  imports: [ReactiveFormsModule, RouterLink, QbPanelComponent, QbButtonComponent, QbStatusChipComponent],
+  imports: [ReactiveFormsModule, RouterLink, QbPanelComponent, QbButtonComponent, QbStatusChipComponent, QbIconComponent],
   template: `
     <div class="d-flex justify-content-between align-items-center mb-4">
       <h1 class="qb-h1 mb-0">My GM Campaigns</h1>
@@ -78,28 +79,51 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
     <div class="d-flex flex-column gap-3">
       @for (c of campaigns(); track c.id) {
         <qb-panel>
-          <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
-            <div>
-              <div class="d-flex align-items-center gap-2 mb-1">
-                <qb-status-chip [status]="c.status" />
-                <span class="qb-caption" style="color: var(--qb-cyan);">{{ c.system_name }} &middot; {{ c.genre_name }}</span>
-              </div>
-              <h2 class="qb-h3 mb-1">{{ c.title }}</h2>
-              <div class="qb-small" style="color: var(--qb-text-muted);">
-                {{ c.member_count || 0 }}/{{ c.max_players }} seats &middot; Recruitment: {{ c.recruitment_open ? 'Open' : 'Closed' }}
-              </div>
-            </div>
-            <div class="d-flex flex-wrap gap-2">
-              @if (c.status === 'draft') {
-                <qb-button variant="gm" (clicked)="publish(c.id)">Publish</qb-button>
+          <div class="row g-3 align-items-center">
+            <div class="col-md-3">
+              @if (c.cover_url) {
+                <div class="qb-cover-16x9">
+                  <img [src]="api.resolveAssetUrl(c.cover_url)" [alt]="c.title" />
+                </div>
+              } @else {
+                <div
+                  class="qb-cover-16x9 d-flex align-items-center justify-content-center qb-caption"
+                  style="border-style: dashed; color: var(--qb-text-faint);"
+                >
+                  No cover uploaded
+                </div>
               }
-              <qb-button variant="secondary" (clicked)="toggleRecruitment(c)">
-                {{ c.recruitment_open ? 'Close recruitment' : 'Open recruitment' }}
-              </qb-button>
-              <a [routerLink]="['/campaigns', c.id, 'quests']" class="qb-btn qb-btn-primary py-1 px-3" style="min-height: 36px;">
-                Quest Board
-              </a>
-              <qb-button variant="danger" (clicked)="deleteCampaign(c.id, c.title)">Delete</qb-button>
+            </div>
+            <div class="col-md-9">
+              <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+                <div>
+                  <div class="d-flex align-items-center gap-2 mb-1">
+                    <qb-status-chip [status]="c.status" />
+                    <span class="qb-caption" style="color: var(--qb-cyan);">{{ c.system_name }} &middot; {{ c.genre_name }}</span>
+                  </div>
+                  <h2 class="qb-h3 mb-1">{{ c.title }}</h2>
+                  <div class="qb-small" style="color: var(--qb-text-muted);">
+                    {{ c.member_count || 0 }}/{{ c.max_players }} seats &middot; Recruitment: {{ c.recruitment_open ? 'Open' : 'Closed' }}
+                  </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                  @if (c.status === 'draft') {
+                    <qb-button variant="gm" (clicked)="publish(c.id)">Publish</qb-button>
+                  }
+                  <label class="qb-btn qb-btn-secondary py-1 px-3 mb-0" style="min-height: 36px; cursor: pointer;">
+                    <qb-icon name="image" [size]="15" />
+                    {{ uploadingId() === c.id ? 'Uploading...' : 'Upload cover' }}
+                    <input type="file" accept="image/*" hidden (change)="uploadCover(c.id, $event)" />
+                  </label>
+                  <qb-button variant="secondary" (clicked)="toggleRecruitment(c)">
+                    {{ c.recruitment_open ? 'Close recruitment' : 'Open recruitment' }}
+                  </qb-button>
+                  <a [routerLink]="['/campaigns', c.id, 'quests']" class="qb-btn qb-btn-primary py-1 px-3" style="min-height: 36px;">
+                    Quest Board
+                  </a>
+                  <qb-button variant="danger" (clicked)="deleteCampaign(c.id, c.title)">Delete</qb-button>
+                </div>
+              </div>
             </div>
           </div>
         </qb-panel>
@@ -108,7 +132,7 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
   `,
 })
 export class GmCampaignsPage implements OnInit {
-  private readonly api = inject(ApiService);
+  readonly api = inject(ApiService);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
 
@@ -116,6 +140,7 @@ export class GmCampaignsPage implements OnInit {
   readonly genres = signal<LookupItem[]>([]);
   readonly campaigns = signal<Campaign[]>([]);
   readonly showCreate = signal(false);
+  readonly uploadingId = signal<number | null>(null);
 
   readonly form = this.fb.nonNullable.group({
     title: ['', [Validators.required, Validators.minLength(3)]],
@@ -162,6 +187,21 @@ export class GmCampaignsPage implements OnInit {
     this.form.patchValue({ title: '', description: '' });
     this.toast.success('Campaign created');
     await this.load();
+  }
+
+  async uploadCover(campaignId: number, event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    this.uploadingId.set(campaignId);
+    try {
+      await firstValueFrom(this.api.upload(`/campaigns/${campaignId}/cover`, file));
+      this.toast.success('Campaign cover updated');
+      await this.load();
+    } finally {
+      this.uploadingId.set(null);
+      input.value = '';
+    }
   }
 
   async publish(id: number): Promise<void> {

@@ -46,6 +46,11 @@ import { QbButtonComponent } from '../../shared/components/qb-button.component';
 
         <div class="row g-4">
           <div class="col-lg-8">
+            @if (c.cover_url) {
+              <div class="qb-cover-16x9 mb-4" style="max-height: 320px;">
+                <img [src]="api.resolveAssetUrl(c.cover_url)" [alt]="c.title" />
+              </div>
+            }
             <qb-panel title="Campaign overview" class="d-block mb-4">
               <p class="qb-body-lg mb-3">{{ c.description || 'No description yet.' }}</p>
               @if (c.story_background) {
@@ -137,7 +142,7 @@ import { QbButtonComponent } from '../../shared/components/qb-button.component';
 })
 export class CampaignDetailPage implements OnInit {
   private readonly route = inject(ActivatedRoute);
-  private readonly api = inject(ApiService);
+  readonly api = inject(ApiService);
   private readonly toast = inject(ToastService);
   private readonly fb = inject(FormBuilder);
 

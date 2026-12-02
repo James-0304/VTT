@@ -9,29 +9,32 @@ import { QbPanelComponent } from '../../shared/components/qb-panel.component';
   imports: [RouterLink, QbPanelComponent],
   template: `
     <section
-      class="qb-home-hero py-5"
-      style="background-image: linear-gradient(180deg, rgba(8, 15, 43, 0.72) 0%, rgba(8, 15, 43, 0.88) 70%, #080F2B 100%), url('assets/icon/bg.jpg');"
+      class="qb-home-hero position-relative py-5"
+      style="background-image: url('assets/icon/bg.jpg');"
     >
-      <div class="qb-container py-4">
+      <div class="qb-home-backdrop" aria-hidden="true"></div>
+      <div class="qb-container position-relative py-4" style="z-index: 1;">
         <div class="row align-items-center g-4">
-          <div class="col-lg-8">
+          <div class="col-lg-7">
             <div class="d-flex align-items-center gap-3 mb-3">
               <img
                 src="assets/logo.png"
                 alt="QuestBoard"
-                width="64"
-                height="64"
+                width="56"
+                height="56"
                 class="rounded"
-                style="object-fit: contain; border: 1px solid var(--qb-line); background: rgba(14, 23, 56, 0.85); padding: 4px;"
+                style="object-fit: contain; border: 1px solid var(--qb-line); background: var(--qb-surface-1); padding: 4px;"
               />
-              <span class="qb-h3" style="color: var(--qb-cyan);">QuestBoard</span>
+              <span class="qb-caption text-uppercase fw-semibold" style="color: var(--qb-cyan); letter-spacing: 0.08em;">
+                QuestBoard Virtual Tabletop
+              </span>
             </div>
 
             <h1 class="qb-display-xl mb-3" style="color: var(--qb-text);">
-              Theatre of the mind, lit for tonight’s session.
+              Theatre of the mind, built for tonight’s table.
             </h1>
-            <p class="qb-body-lg mb-4" style="color: var(--qb-text);">
-              Find campaigns that match your system and schedule, track shared party quests on the Quest Board, and play live with scene narration, two-channel chat, and server-verified dice.
+            <p class="qb-body-lg mb-4" style="color: var(--qb-text-muted);">
+              Find campaigns matched to your RPG system and timezone, track shared party quests on a structured board, and play live with scene visuals, private player DMs, and server-verified dice.
             </p>
             <div class="d-flex flex-wrap gap-3">
               @if (auth.isAuthenticated()) {
@@ -45,8 +48,24 @@ import { QbPanelComponent } from '../../shared/components/qb-panel.component';
             </div>
           </div>
 
-          <div class="col-lg-4 d-none d-lg-flex justify-content-center">
-            <div class="qb-striped-sun" aria-hidden="true"></div>
+          <div class="col-lg-5">
+            <div class="qb-panel-raised">
+              <div class="d-flex align-items-center justify-content-between pb-2 mb-3 border-bottom" style="border-color: var(--qb-line) !important;">
+                <span class="qb-caption text-uppercase qb-mono" style="color: var(--qb-text-muted);">Live Session Snapshot</span>
+                <span class="qb-live-badge"><span class="qb-live-dot"></span> LIVE</span>
+              </div>
+              <div class="p-3 rounded mb-3" style="background: var(--qb-surface-1); border-left: 3px solid var(--qb-violet);">
+                <div class="qb-caption mb-1" style="color: var(--qb-cyan);">SCENE 01 &middot; PIER 14 WAREHOUSE</div>
+                <div class="fw-semibold mb-1">Dockside Ambush</div>
+                <p class="qb-small mb-0" style="color: var(--qb-text-muted);">
+                  Rain hammers the steel roof as Silas Vane slides a brass key across the table.
+                </p>
+              </div>
+              <div class="d-flex justify-content-between align-items-center p-2 rounded" style="background: var(--qb-surface-1); border: 1px solid var(--qb-line);">
+                <span class="qb-small" style="color: var(--qb-text-muted);">Lyra &middot; Persuasion <span class="qb-mono">1d20+4</span></span>
+                <span class="qb-mono fw-bold" style="color: var(--qb-amber);">19</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -71,7 +90,7 @@ import { QbPanelComponent } from '../../shared/components/qb-panel.component';
         <div class="col-md-4">
           <qb-panel title="Text-first game room">
             <p class="qb-small mb-0" style="color: var(--qb-text-muted);">
-              GM scene narration takes centre stage alongside In-character and Out-of-character chat and a server-rolled dice tray.
+              Scene visualizer and GM narration take centre stage alongside IC/OOC chat, person-to-person DMs, and a server-rolled dice tray.
             </p>
           </qb-panel>
         </div>
@@ -81,10 +100,16 @@ import { QbPanelComponent } from '../../shared/components/qb-panel.component';
   styles: [
     `
       .qb-home-hero {
+        background-color: var(--qb-night);
         background-size: cover;
         background-position: center;
-        background-repeat: no-repeat;
         border-bottom: 1px solid var(--qb-line);
+      }
+      .qb-home-backdrop {
+        position: absolute;
+        inset: 0;
+        background-color: rgba(11, 14, 20, 0.86);
+        pointer-events: none;
       }
     `,
   ],

@@ -11,6 +11,7 @@ import { QbStatusChipComponent } from '../../shared/components/qb-status-chip.co
 import { QbLiveDotComponent } from '../../shared/components/qb-live-dot.component';
 import { QbEmptyStateComponent } from '../../shared/components/qb-empty-state.component';
 import { QbButtonComponent } from '../../shared/components/qb-button.component';
+import { QbIconComponent } from '../../shared/components/qb-icon.component';
 
 @Component({
   selector: 'app-schedule-page',
@@ -23,14 +24,23 @@ import { QbButtonComponent } from '../../shared/components/qb-button.component';
     QbLiveDotComponent,
     QbEmptyStateComponent,
     QbButtonComponent,
+    QbIconComponent,
   ],
   template: `
     <div class="qb-container py-4">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
         <div>
           <h1 class="qb-h1 mb-1">Schedule</h1>
-          <div class="qb-small" style="color: var(--qb-text-muted);">
-            Showing times in your timezone ({{ userTimeZone() }})
+          <div class="d-flex flex-wrap align-items-center gap-3 qb-small" style="color: var(--qb-text-muted);">
+            <span>Timezone: {{ userTimeZone() }}</span>
+            <span>&middot;</span>
+            <span>
+              Auto email reminders:
+              <strong [style.color]="emailRemindersEnabled() ? 'var(--qb-success)' : 'var(--qb-amber)'">
+                {{ emailRemindersEnabled() ? 'Enabled (24h & 1h)' : 'Off' }}
+              </strong>
+              (<a routerLink="/profile">Configure</a>)
+            </span>
           </div>
         </div>
         <a routerLink="/gm/sessions" class="qb-btn qb-btn-gm">Schedule in GM Studio</a>
@@ -83,6 +93,14 @@ import { QbButtonComponent } from '../../shared/components/qb-button.component';
                     >
                       Decline
                     </qb-button>
+                    <qb-button
+                      variant="secondary"
+                      [loading]="remindingId() === s.id"
+                      (clicked)="sendEmailReminder(s.id, !!s.is_owner)"
+                    >
+                      <qb-icon name="mail" [size]="15" />
+                      {{ s.is_owner ? 'Email party' : 'Email me' }}
+                    </qb-button>
                     <a [routerLink]="['/room', s.id]" class="qb-btn qb-btn-gm">
                       Enter game room
                     </a>
@@ -103,9 +121,15 @@ export class SchedulePage implements OnInit {
 
   readonly sessions = signal<GameSession[]>([]);
   readonly loading = signal(true);
+  readonly remindingId = signal<number | null>(null);
 
   userTimeZone(): string {
     return this.auth.currentUser()?.time_zone || this.auth.currentUser()?.timeZone || 'UTC';
+  }
+
+  emailRemindersEnabled(): boolean {
+    const val = this.auth.currentUser()?.notify_email;
+    return val === undefined ? true : Boolean(val);
   }
 
   async ngOnInit(): Promise<void> {
@@ -125,8 +149,20 @@ export class SchedulePage implements OnInit {
   async respond(sessionId: number, response: 'yes' | 'maybe' | 'no'): Promise<void> {
     await firstValueFrom(this.api.put(`/sessions/${sessionId}/availability`, { response }));
     this.toast.success('Availability updated');
-    this.sessions.update((list) =>
-      list.map((s) => (s.id === sessionId ? { ...s, my_availability: response } : s))
-    );
+    await this.load();
+  }
+
+  async sendEmailReminder(sessionId: number, party: boolean): Promise<void> {
+    this.remindingId.set(sessionId);
+    try {
+      const res = await firstValueFrom(
+        this.api.post<{ emailedCount: number }>(`/sessions/${sessionId}/email-reminder`, { party })
+      );
+      this.toast.success(
+        party ? `Reminder emailed to ${res.data.emailedCount} member(s)` : 'Reminder emailed to you'
+      );
+    } finally {
+      this.remindingId.set(null);
+    }
   }
 }

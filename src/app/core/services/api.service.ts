@@ -49,4 +49,13 @@ export class ApiService {
       withCredentials: true,
     });
   }
+
+  resolveAssetUrl(url: string | null | undefined): string {
+    if (!url) return '';
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+      return url;
+    }
+    const base = environment.assetBaseUrl || this.baseUrl.replace(/\/api\/v1\/?$/, '');
+    return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+  }
 }
