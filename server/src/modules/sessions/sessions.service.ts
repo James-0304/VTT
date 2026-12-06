@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { sendMail } from '../../lib/mailer';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
@@ -21,7 +20,7 @@ export async function createOrUpdateRoom(
 ) {
   await requireCampaignOwner(campaignId, userId);
 
-  const existing = await query<RowDataPacket[]>(
+  const existing = await query<DbRow[]>(
     `SELECT * FROM game_rooms WHERE campaign_id = ?`,
     [campaignId]
   );
@@ -40,18 +39,18 @@ export async function createOrUpdateRoom(
     const inviteCode = crypto.randomBytes(6).toString('hex').toUpperCase();
     const res = await execute(
       `INSERT INTO game_rooms (campaign_id, name, password_hash, invite_code, require_approval, active_scene_id, chat_locked)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       [
         campaignId,
         input.name || 'Game Room',
         passwordHash ?? null,
         inviteCode,
-        input.requireApproval ? 1 : 0,
+        Boolean(input.requireApproval),
         input.activeSceneId ?? null,
-        input.chatLocked ? 1 : 0,
+        Boolean(input.chatLocked),
       ]
     );
-    const rows = await query<RowDataPacket[]>(`SELECT id, campaign_id, name, invite_code, require_approval, active_scene_id, chat_locked, (password_hash IS NOT NULL) AS has_password FROM game_rooms WHERE id = ?`, [
+    const rows = await query<DbRow[]>(`SELECT id, campaign_id, name, invite_code, require_approval, active_scene_id, chat_locked, (password_hash IS NOT NULL) AS has_password FROM game_rooms WHERE id = ?`, [
       res.insertId,
     ]);
     return rows[0];
@@ -69,11 +68,11 @@ export async function createOrUpdateRoom(
   }
   if (input.requireApproval !== undefined) {
     sets.push('require_approval = ?');
-    params.push(input.requireApproval ? 1 : 0);
+    params.push(Boolean(input.requireApproval));
   }
   if (input.chatLocked !== undefined) {
     sets.push('chat_locked = ?');
-    params.push(input.chatLocked ? 1 : 0);
+    params.push(Boolean(input.chatLocked));
   }
   if (input.activeSceneId !== undefined) {
     sets.push('active_scene_id = ?');
@@ -84,7 +83,7 @@ export async function createOrUpdateRoom(
     await execute(`UPDATE game_rooms SET ${sets.join(', ')} WHERE campaign_id = ?`, params);
   }
 
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT id, campaign_id, name, invite_code, require_approval, active_scene_id, chat_locked, (password_hash IS NOT NULL) AS has_password
      FROM game_rooms WHERE campaign_id = ?`,
     [campaignId]
@@ -113,7 +112,7 @@ export async function joinRoomByInvite(
   inviteCode: string,
   password?: string | null
 ) {
-  const rooms = await query<RowDataPacket[]>(
+  const rooms = await query<DbRow[]>(
     `SELECT * FROM game_rooms WHERE invite_code = ?`,
     [inviteCode.trim().toUpperCase()]
   );
@@ -128,9 +127,14 @@ export async function joinRoomByInvite(
     }
   }
 
-  const sessions = await query<RowDataPacket[]>(
+  const sessions = await query<DbRow[]>(
     `SELECT * FROM sessions WHERE campaign_id = ? AND status IN ('live', 'paused', 'scheduled')
-     ORDER BY FIELD(status, 'live', 'paused', 'scheduled'), starts_at ASC LIMIT 1`,
+     ORDER BY CASE status
+       WHEN 'live' THEN 1
+       WHEN 'paused' THEN 2
+       WHEN 'scheduled' THEN 3
+       ELSE 4
+     END, starts_at ASC LIMIT 1`,
     [room.campaign_id]
   );
 
@@ -162,7 +166,7 @@ export async function listCampaignSessions(
     conditions.push('s.starts_at <= ?');
     params.push(new Date(to));
   }
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT s.*,
             (SELECT sa.response FROM session_availability sa WHERE sa.session_id = s.id AND sa.user_id = ?) AS my_availability
      FROM sessions s
@@ -193,15 +197,15 @@ export async function createSession(
 
   const sessionId = await withTransaction(async (conn) => {
     // Ensure campaign has a room
-    let [rooms] = await conn.execute<RowDataPacket[]>(
+    const rooms = await conn.query(
       `SELECT id FROM game_rooms WHERE campaign_id = ?`,
       [campaignId]
     );
     let roomId: number;
     if (rooms.length === 0) {
       const code = crypto.randomBytes(6).toString('hex').toUpperCase();
-      const [roomRes] = await conn.execute<ResultSetHeader>(
-        `INSERT INTO game_rooms (campaign_id, name, invite_code) VALUES (?, 'Game Room', ?)`,
+      const roomRes = await conn.execute(
+        `INSERT INTO game_rooms (campaign_id, name, invite_code) VALUES (?, 'Game Room', ?) RETURNING id`,
         [campaignId, code]
       );
       roomId = roomRes.insertId;
@@ -209,9 +213,9 @@ export async function createSession(
       roomId = Number(rooms[0].id);
     }
 
-    const [res] = await conn.execute<ResultSetHeader>(
+    const res = await conn.execute(
       `INSERT INTO sessions (campaign_id, room_id, title, description, starts_at, ends_at, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?) RETURNING id`,
       [campaignId, roomId, input.title, input.description ?? null, start, end, userId]
     );
     const id = res.insertId;
@@ -231,7 +235,7 @@ export async function createSession(
       );
     }
 
-    const [members] = await conn.execute<RowDataPacket[]>(
+    const members = await conn.query(
       `SELECT u.id AS user_id, u.email, p.notify_email, p.display_name
        FROM campaign_members cm
        JOIN users u ON u.id = cm.user_id
@@ -256,7 +260,7 @@ export async function createSession(
 
   const startsAtText = start.toUTCString();
   for (const m of sessionId.members) {
-    if (Number(m.notify_email ?? 1) === 1 && m.email) {
+    if (Boolean(m.notify_email ?? true) && m.email) {
       await sendMail(
         String(m.email),
         `[QuestBoard] Session Scheduled: ${input.title}`,
@@ -272,7 +276,7 @@ export async function getSessionDetail(
   sessionId: number,
   userId: number
 ): Promise<Record<string, any>> {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT s.*, c.title AS campaign_title, c.owner_id, gr.name AS room_name, gr.active_scene_id, gr.chat_locked
      FROM sessions s
      JOIN campaigns c ON c.id = s.campaign_id
@@ -284,7 +288,7 @@ export async function getSessionDetail(
   const session = rows[0];
   const access = await requireCampaignMemberOrOwner(Number(session.campaign_id), userId);
 
-  const availability = await query<RowDataPacket[]>(
+  const availability = await query<DbRow[]>(
     `SELECT sa.*, u.username, p.display_name, p.avatar_url
      FROM session_availability sa
      JOIN users u ON u.id = sa.user_id
@@ -292,7 +296,7 @@ export async function getSessionDetail(
      WHERE sa.session_id = ?`,
     [sessionId]
   );
-  const attendance = await query<RowDataPacket[]>(
+  const attendance = await query<DbRow[]>(
     `SELECT sat.*, u.username, p.display_name
      FROM session_attendance sat
      JOIN users u ON u.id = sat.user_id
@@ -303,7 +307,7 @@ export async function getSessionDetail(
 
   let activeScene = null;
   if (session.active_scene_id) {
-    const scenes = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [
+    const scenes = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [
       session.active_scene_id,
     ]);
     activeScene = scenes[0] ?? null;
@@ -368,7 +372,7 @@ export async function rescheduleSession(
         );
       }
 
-      const [members] = await conn.execute<RowDataPacket[]>(
+      const members = await conn.query(
         `SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
         [existing.campaign_id]
       );
@@ -399,7 +403,7 @@ export async function cancelSession(sessionId: number, userId: number) {
     await conn.execute(`DELETE FROM reminders WHERE session_id = ? AND sent_at IS NULL`, [
       sessionId,
     ]);
-    const [members] = await conn.execute<RowDataPacket[]>(
+    const members = await conn.query(
       `SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
       [existing.campaign_id]
     );
@@ -436,12 +440,12 @@ export async function transitionSessionState(
   await withTransaction(async (conn) => {
     if (action === 'start') {
       await conn.execute(
-        `UPDATE sessions SET status = 'live', started_at = COALESCE(started_at, UTC_TIMESTAMP()) WHERE id = ?`,
+        `UPDATE sessions SET status = 'live', started_at = COALESCE(started_at, NOW()) WHERE id = ?`,
         [sessionId]
       );
     } else if (action === 'end') {
       await conn.execute(
-        `UPDATE sessions SET status = 'ended', ended_at = UTC_TIMESTAMP() WHERE id = ?`,
+        `UPDATE sessions SET status = 'ended', ended_at = NOW() WHERE id = ?`,
         [sessionId]
       );
       await conn.execute(`DELETE FROM reminders WHERE session_id = ? AND sent_at IS NULL`, [
@@ -464,8 +468,9 @@ export async function setAvailability(
   await getSessionDetail(sessionId, userId);
   await execute(
     `INSERT INTO session_availability (session_id, user_id, response, note, responded_at)
-     VALUES (?, ?, ?, ?, UTC_TIMESTAMP())
-     ON DUPLICATE KEY UPDATE response = VALUES(response), note = VALUES(note), responded_at = UTC_TIMESTAMP()`,
+     VALUES (?, ?, ?, ?, NOW())
+     ON CONFLICT (session_id, user_id)
+     DO UPDATE SET response = EXCLUDED.response, note = EXCLUDED.note, responded_at = NOW()`,
     [sessionId, userId, response, note ?? null]
   );
   return getSessionDetail(sessionId, userId);
@@ -484,7 +489,8 @@ export async function recordAttendance(
       await conn.execute(
         `INSERT INTO session_attendance (session_id, user_id, status, recorded_by)
          VALUES (?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE status = VALUES(status), recorded_by = VALUES(recorded_by)`,
+         ON CONFLICT (session_id, user_id)
+         DO UPDATE SET status = EXCLUDED.status, recorded_by = EXCLUDED.recorded_by`,
         [sessionId, r.userId, r.status, userId]
       );
     }
@@ -512,7 +518,7 @@ export async function sendSessionEmailReminder(
   }
 
   const targetUsers = sendToParty
-    ? await query<RowDataPacket[]>(
+    ? await query<DbRow[]>(
         `SELECT u.id, u.email, p.notify_email, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
@@ -523,7 +529,7 @@ export async function sendSessionEmailReminder(
          )`,
         [campaignId, campaignId]
       )
-    : await query<RowDataPacket[]>(
+    : await query<DbRow[]>(
         `SELECT u.id, u.email, p.notify_email, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
@@ -535,7 +541,7 @@ export async function sendSessionEmailReminder(
   let emailedCount = 0;
 
   for (const u of targetUsers) {
-    if (sendToParty && Number(u.notify_email ?? 1) !== 1) continue;
+    if (sendToParty && !Boolean(u.notify_email ?? true)) continue;
     if (!u.email) continue;
     await sendMail(
       String(u.email),
@@ -564,9 +570,9 @@ export async function getSessionChatHistory(
   }
   params.push(Math.min(limit, 50));
 
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id,
-            IF(cm.is_removed = 1, '[message removed]', cm.body) AS body,
+            CASE WHEN cm.is_removed THEN '[message removed]' ELSE cm.body END AS body,
             cm.is_removed, cm.created_at,
             u.username, p.display_name, p.avatar_url,
             ch.name AS character_name,
@@ -599,7 +605,7 @@ export async function getSessionRollHistory(
   if (before) params.push(before);
   params.push(Math.min(limit, 50));
 
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT dr.*, u.username, p.display_name, ch.name AS character_name
      FROM dice_rolls dr
      JOIN users u ON u.id = dr.user_id
@@ -618,7 +624,7 @@ export async function getSessionRollHistory(
 }
 
 export async function getMySchedule(userId: number) {
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT s.*, c.title AS campaign_title, (c.owner_id = ?) AS is_owner,
             sa.response AS my_availability
      FROM sessions s

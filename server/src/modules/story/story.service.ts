@@ -1,12 +1,11 @@
-import { RowDataPacket } from 'mysql2/promise';
-import { execute, query } from '../../config/db';
+import { DbRow, execute, query } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
 
 export async function listScenes(campaignId: number, userId: number) {
   const access = await requireCampaignMemberOrOwner(campaignId, userId);
   const statusCond = access.isOwner ? '' : "AND status = 'published'";
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT * FROM scenes WHERE campaign_id = ? ${statusCond} ORDER BY position ASC, id ASC`,
     [campaignId]
   );
@@ -25,15 +24,13 @@ export async function createScene(
   }
 ) {
   await requireCampaignOwner(campaignId, userId);
-  const [[maxRow]] = [
-    await query<RowDataPacket[]>(
-      `SELECT COALESCE(MAX(position), 0) AS max_pos FROM scenes WHERE campaign_id = ?`,
-      [campaignId]
-    ),
-  ];
+  const [maxRow] = await query<DbRow[]>(
+    `SELECT COALESCE(MAX(position), 0) AS max_pos FROM scenes WHERE campaign_id = ?`,
+    [campaignId]
+  );
   const res = await execute(
     `INSERT INTO scenes (campaign_id, chapter_id, title, description, location_text, environment_text, status, position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [
       campaignId,
       input.chapterId ?? null,
@@ -45,7 +42,7 @@ export async function createScene(
       Number(maxRow.max_pos) + 1,
     ]
   );
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [res.insertId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [res.insertId]);
   return rows[0];
 }
 
@@ -54,7 +51,7 @@ export async function updateScene(
   userId: number,
   input: Record<string, unknown>
 ) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   if (rows.length === 0) throw Errors.notFound('Scene not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
 
@@ -78,28 +75,28 @@ export async function updateScene(
     params.push(sceneId);
     await execute(`UPDATE scenes SET ${sets.join(', ')} WHERE id = ?`, params);
   }
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const updated = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   return updated[0];
 }
 
 export async function deleteScene(sceneId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   if (rows.length === 0) throw Errors.notFound('Scene not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   await execute(`DELETE FROM scenes WHERE id = ?`, [sceneId]);
 }
 
 export async function updateSceneImage(sceneId: number, userId: number, imageUrl: string) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   if (rows.length === 0) throw Errors.notFound('Scene not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   await execute(`UPDATE scenes SET image_url = ? WHERE id = ?`, [imageUrl, sceneId]);
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const updated = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   return updated[0];
 }
 
 export async function publishScene(sceneId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   if (rows.length === 0) throw Errors.notFound('Scene not found.');
   const scene = rows[0];
   await requireCampaignOwner(Number(scene.campaign_id), userId);
@@ -108,21 +105,21 @@ export async function publishScene(sceneId: number, userId: number) {
     sceneId,
     scene.campaign_id,
   ]);
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
+  const updated = await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [sceneId]);
   return updated[0];
 }
 
 export async function listNpcs(campaignId: number, userId: number) {
   const access = await requireCampaignMemberOrOwner(campaignId, userId);
   if (access.isOwner) {
-    return query<RowDataPacket[]>(`SELECT * FROM npcs WHERE campaign_id = ? ORDER BY id DESC`, [
+    return query<DbRow[]>(`SELECT * FROM npcs WHERE campaign_id = ? ORDER BY id DESC`, [
       campaignId,
     ]);
   }
   // Players see only revealed NPCs and never GM-only background/relationships
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT id, campaign_id, name, portrait_url, summary, is_revealed
-     FROM npcs WHERE campaign_id = ? AND is_revealed = 1 ORDER BY id DESC`,
+     FROM npcs WHERE campaign_id = ? AND is_revealed = TRUE ORDER BY id DESC`,
     [campaignId]
   );
 }
@@ -141,22 +138,22 @@ export async function createNpc(
   await requireCampaignOwner(campaignId, userId);
   const res = await execute(
     `INSERT INTO npcs (campaign_id, name, summary, background, relationships, is_revealed)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
     [
       campaignId,
       input.name,
       input.summary ?? null,
       input.background ?? null,
       input.relationships ?? null,
-      input.isRevealed ? 1 : 0,
+      Boolean(input.isRevealed),
     ]
   );
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM npcs WHERE id = ?`, [res.insertId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM npcs WHERE id = ?`, [res.insertId]);
   return rows[0];
 }
 
 export async function updateNpc(npcId: number, userId: number, input: Record<string, unknown>) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
   if (rows.length === 0) throw Errors.notFound('NPC not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   const map: Record<string, string> = {
@@ -175,18 +172,18 @@ export async function updateNpc(npcId: number, userId: number, input: Record<str
   }
   if (input.isRevealed !== undefined) {
     sets.push('is_revealed = ?');
-    params.push(input.isRevealed ? 1 : 0);
+    params.push(Boolean(input.isRevealed));
   }
   if (sets.length > 0) {
     params.push(npcId);
     await execute(`UPDATE npcs SET ${sets.join(', ')} WHERE id = ?`, params);
   }
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
+  const updated = await query<DbRow[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
   return updated[0];
 }
 
 export async function deleteNpc(npcId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM npcs WHERE id = ?`, [npcId]);
   if (rows.length === 0) throw Errors.notFound('NPC not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   await execute(`DELETE FROM npcs WHERE id = ?`, [npcId]);
@@ -194,8 +191,8 @@ export async function deleteNpc(npcId: number, userId: number) {
 
 export async function listEvents(campaignId: number, userId: number) {
   const access = await requireCampaignMemberOrOwner(campaignId, userId);
-  const cond = access.isOwner ? '' : 'AND is_public = 1';
-  return query<RowDataPacket[]>(
+  const cond = access.isOwner ? '' : 'AND is_public = TRUE';
+  return query<DbRow[]>(
     `SELECT * FROM story_events WHERE campaign_id = ? ${cond} ORDER BY COALESCE(occurred_at, created_at) DESC`,
     [campaignId]
   );
@@ -217,7 +214,7 @@ export async function createEvent(
   await requireCampaignOwner(campaignId, userId);
   const res = await execute(
     `INSERT INTO story_events (campaign_id, scene_id, quest_id, session_id, title, description, is_public, occurred_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [
       campaignId,
       input.sceneId ?? null,
@@ -225,18 +222,18 @@ export async function createEvent(
       input.sessionId ?? null,
       input.title,
       input.description ?? null,
-      input.isPublic === false ? 0 : 1,
+      input.isPublic !== false,
       input.occurredAt ? new Date(input.occurredAt) : null,
     ]
   );
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM story_events WHERE id = ?`, [
+  const rows = await query<DbRow[]>(`SELECT * FROM story_events WHERE id = ?`, [
     res.insertId,
   ]);
   return rows[0];
 }
 
 export async function updateEvent(eventId: number, userId: number, input: Record<string, unknown>) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM story_events WHERE id = ?`, [eventId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM story_events WHERE id = ?`, [eventId]);
   if (rows.length === 0) throw Errors.notFound('Story event not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
 
@@ -257,13 +254,13 @@ export async function updateEvent(eventId: number, userId: number, input: Record
   }
   if (input.isPublic !== undefined) {
     sets.push('is_public = ?');
-    params.push(input.isPublic ? 1 : 0);
+    params.push(Boolean(input.isPublic));
   }
   if (sets.length > 0) {
     params.push(eventId);
     await execute(`UPDATE story_events SET ${sets.join(', ')} WHERE id = ?`, params);
   }
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM story_events WHERE id = ?`, [
+  const updated = await query<DbRow[]>(`SELECT * FROM story_events WHERE id = ?`, [
     eventId,
   ]);
   return updated[0];
@@ -271,7 +268,7 @@ export async function updateEvent(eventId: number, userId: number, input: Record
 
 export async function listGmNotes(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT * FROM gm_notes WHERE campaign_id = ? ORDER BY updated_at DESC`,
     [campaignId]
   );
@@ -284,10 +281,10 @@ export async function createGmNote(
 ) {
   await requireCampaignOwner(campaignId, userId);
   const res = await execute(
-    `INSERT INTO gm_notes (campaign_id, author_id, title, body) VALUES (?, ?, ?, ?)`,
+    `INSERT INTO gm_notes (campaign_id, author_id, title, body) VALUES (?, ?, ?, ?) RETURNING id`,
     [campaignId, userId, input.title ?? null, input.body]
   );
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM gm_notes WHERE id = ?`, [res.insertId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM gm_notes WHERE id = ?`, [res.insertId]);
   return rows[0];
 }
 
@@ -296,7 +293,7 @@ export async function updateGmNote(
   userId: number,
   input: { title?: string | null; body?: string }
 ) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
   if (rows.length === 0) throw Errors.notFound('Note not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
 
@@ -314,12 +311,12 @@ export async function updateGmNote(
     params.push(noteId);
     await execute(`UPDATE gm_notes SET ${sets.join(', ')} WHERE id = ?`, params);
   }
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
+  const updated = await query<DbRow[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
   return updated[0];
 }
 
 export async function deleteGmNote(noteId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM gm_notes WHERE id = ?`, [noteId]);
   if (rows.length === 0) throw Errors.notFound('Note not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   await execute(`DELETE FROM gm_notes WHERE id = ?`, [noteId]);

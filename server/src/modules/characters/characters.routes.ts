@@ -5,7 +5,7 @@ import { created, ok } from '../../lib/response';
 import { Errors } from '../../lib/errors';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
-import { imageUpload } from '../uploads/upload.middleware';
+import { imageUpload, persistUploadedImage } from '../uploads/upload.middleware';
 import {
   awardCharacterXp,
   createCharacter,
@@ -137,7 +137,8 @@ charactersRouter.post(
       throw Errors.validation('Portrait image file is required.', { file: 'Select an image file.' });
     }
     const id = parseIdParam(req.params.id);
-    ok(res, await updateCharacterPortrait(id, req.user!.id, `/uploads/${req.file.filename}`));
+    const portraitUrl = await persistUploadedImage(req.file, `characters/${id}`);
+    ok(res, await updateCharacterPortrait(id, req.user!.id, portraitUrl));
   })
 );
 

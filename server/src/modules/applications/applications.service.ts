@@ -1,5 +1,4 @@
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { requireCampaignOwner } from '../../lib/permissions';
 import { createNotification } from '../notifications/notifications.service';
@@ -9,7 +8,7 @@ export async function applyToCampaign(
   userId: number,
   input: { message?: string | null; characterId?: number | null }
 ) {
-  const campaigns = await query<RowDataPacket[]>(
+  const campaigns = await query<DbRow[]>(
     `SELECT id, owner_id, title, visibility, status, recruitment_open
      FROM campaigns WHERE id = ? AND deleted_at IS NULL`,
     [campaignId]
@@ -25,7 +24,7 @@ export async function applyToCampaign(
     throw Errors.conflict('RECRUITMENT_CLOSED', 'Recruitment for this campaign is closed.');
   }
 
-  const existingMember = await query<RowDataPacket[]>(
+  const existingMember = await query<DbRow[]>(
     `SELECT 1 FROM campaign_members WHERE campaign_id = ? AND user_id = ? AND status = 'active'`,
     [campaignId, userId]
   );
@@ -34,7 +33,7 @@ export async function applyToCampaign(
   }
 
   if (input.characterId) {
-    const chars = await query<RowDataPacket[]>(
+    const chars = await query<DbRow[]>(
       `SELECT id FROM characters WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
       [input.characterId, userId]
     );
@@ -47,7 +46,7 @@ export async function applyToCampaign(
 
   const res = await execute(
     `INSERT INTO applications (campaign_id, user_id, character_id, message, status)
-     VALUES (?, ?, ?, ?, 'pending')`,
+     VALUES (?, ?, ?, ?, 'pending') RETURNING id`,
     [campaignId, userId, input.characterId ?? null, input.message ?? null]
   );
 
@@ -59,7 +58,7 @@ export async function applyToCampaign(
     linkPath: `/gm/players`,
   });
 
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM applications WHERE id = ?`, [
+  const rows = await query<DbRow[]>(`SELECT * FROM applications WHERE id = ?`, [
     res.insertId,
   ]);
   return rows[0];
@@ -67,7 +66,7 @@ export async function applyToCampaign(
 
 export async function cancelApplication(applicationId: number, userId: number) {
   const res = await execute(
-    `UPDATE applications SET status = 'cancelled', decided_at = UTC_TIMESTAMP()
+    `UPDATE applications SET status = 'cancelled', decided_at = NOW()
      WHERE id = ? AND user_id = ? AND status IN ('pending', 'waitlisted')`,
     [applicationId, userId]
   );
@@ -77,7 +76,7 @@ export async function cancelApplication(applicationId: number, userId: number) {
 }
 
 export async function listMyApplications(userId: number) {
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT a.*, c.title AS campaign_title, c.status AS campaign_status,
             s.name AS system_name, ch.name AS character_name
      FROM applications a
@@ -98,7 +97,7 @@ export async function listCampaignApplications(
   await requireCampaignOwner(campaignId, userId);
   const statusCond = status ? 'AND a.status = ?' : '';
   const params: unknown[] = status ? [campaignId, status] : [campaignId];
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT a.*, u.username, p.display_name, p.avatar_url, p.experience,
             ch.name AS character_name, ch.class_role AS character_class, ch.level AS character_level
      FROM applications a
@@ -121,12 +120,12 @@ export async function approveApplication(
   waitlistOnFull = false
 ) {
   return withTransaction(async (conn) => {
-    const [apps] = await conn.execute<RowDataPacket[]>(
+    const apps = await conn.query(
       `SELECT a.*, c.owner_id, c.title AS campaign_title, c.max_players
        FROM applications a
        JOIN campaigns c ON c.id = a.campaign_id
        WHERE a.id = ? AND c.deleted_at IS NULL
-       FOR UPDATE`,
+       FOR UPDATE OF a`,
       [applicationId]
     );
 
@@ -143,7 +142,7 @@ export async function approveApplication(
 
     // Lock campaign row and count active members
     await conn.execute(`SELECT id FROM campaigns WHERE id = ? FOR UPDATE`, [app.campaign_id]);
-    const [[countRow]] = await conn.execute<RowDataPacket[]>(
+    const [countRow] = await conn.query(
       `SELECT COUNT(*) AS cnt FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
       [app.campaign_id]
     );
@@ -153,14 +152,14 @@ export async function approveApplication(
       if (!waitlistOnFull) {
         throw Errors.conflict('CAMPAIGN_FULL', 'This campaign has no open slots.');
       }
-      const [[posRow]] = await conn.execute<RowDataPacket[]>(
+      const [posRow] = await conn.query(
         `SELECT COALESCE(MAX(waitlist_position), 0) AS max_pos
          FROM applications WHERE campaign_id = ? AND status = 'waitlisted'`,
         [app.campaign_id]
       );
       const nextPos = Number(posRow.max_pos) + 1;
       await conn.execute(
-        `UPDATE applications SET status = 'waitlisted', waitlist_position = ?, decided_at = UTC_TIMESTAMP() WHERE id = ?`,
+        `UPDATE applications SET status = 'waitlisted', waitlist_position = ?, decided_at = NOW() WHERE id = ?`,
         [nextPos, applicationId]
       );
       await createNotification(
@@ -173,7 +172,7 @@ export async function approveApplication(
         },
         conn
       );
-      const [updated] = await conn.execute<RowDataPacket[]>(
+      const updated = await conn.query(
         `SELECT * FROM applications WHERE id = ?`,
         [applicationId]
       );
@@ -181,14 +180,15 @@ export async function approveApplication(
     }
 
     await conn.execute(
-      `UPDATE applications SET status = 'approved', waitlist_position = NULL, decided_at = UTC_TIMESTAMP() WHERE id = ?`,
+      `UPDATE applications SET status = 'approved', waitlist_position = NULL, decided_at = NOW() WHERE id = ?`,
       [applicationId]
     );
 
     await conn.execute(
       `INSERT INTO campaign_members (campaign_id, user_id, role, character_id, status)
        VALUES (?, ?, 'player', ?, 'active')
-       ON DUPLICATE KEY UPDATE status = 'active', character_id = COALESCE(VALUES(character_id), character_id), left_at = NULL`,
+       ON CONFLICT (campaign_id, user_id)
+       DO UPDATE SET status = 'active', character_id = COALESCE(EXCLUDED.character_id, campaign_members.character_id), left_at = NULL`,
       [app.campaign_id, app.user_id, app.character_id ?? null]
     );
 
@@ -211,7 +211,7 @@ export async function approveApplication(
       conn
     );
 
-    const [updated] = await conn.execute<RowDataPacket[]>(
+    const updated = await conn.query(
       `SELECT * FROM applications WHERE id = ?`,
       [applicationId]
     );
@@ -224,7 +224,7 @@ export async function rejectApplication(
   gmUserId: number,
   decisionNote?: string | null
 ) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT a.*, c.owner_id, c.title AS campaign_title
      FROM applications a JOIN campaigns c ON c.id = a.campaign_id
      WHERE a.id = ? AND c.deleted_at IS NULL`,
@@ -240,7 +240,7 @@ export async function rejectApplication(
   }
 
   await execute(
-    `UPDATE applications SET status = 'rejected', waitlist_position = NULL, decision_note = ?, decided_at = UTC_TIMESTAMP() WHERE id = ?`,
+    `UPDATE applications SET status = 'rejected', waitlist_position = NULL, decision_note = ?, decided_at = NOW() WHERE id = ?`,
     [decisionNote ?? null, applicationId]
   );
 
@@ -254,7 +254,7 @@ export async function rejectApplication(
     linkPath: `/discover`,
   });
 
-  const updated = await query<RowDataPacket[]>(`SELECT * FROM applications WHERE id = ?`, [
+  const updated = await query<DbRow[]>(`SELECT * FROM applications WHERE id = ?`, [
     applicationId,
   ]);
   return updated[0];
@@ -262,7 +262,7 @@ export async function rejectApplication(
 
 export async function listWaitlist(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT a.*, u.username, p.display_name, p.avatar_url
      FROM applications a
      JOIN users u ON u.id = a.user_id
@@ -283,7 +283,7 @@ export async function createInvitation(
   let inviteeId = input.inviteeId;
   if (!inviteeId && input.usernameOrEmail) {
     const key = input.usernameOrEmail.trim();
-    const found = await query<RowDataPacket[]>(
+    const found = await query<DbRow[]>(
       `SELECT id FROM users WHERE (email = ? OR username = ?) AND deleted_at IS NULL LIMIT 1`,
       [key.toLowerCase(), key]
     );
@@ -303,13 +303,13 @@ export async function createInvitation(
 
   const res = await execute(
     `INSERT INTO invitations (campaign_id, invitee_id, invited_by, status, expires_at)
-     VALUES (?, ?, ?, 'pending', ?)`,
+     VALUES (?, ?, ?, 'pending', ?) RETURNING id`,
     [campaignId, inviteeId, gmUserId, expiresAt]
   );
 
-  const [[camp]] = [
-    await query<RowDataPacket[]>(`SELECT title FROM campaigns WHERE id = ?`, [access.campaignId]),
-  ];
+  const [camp] = await query<DbRow[]>(`SELECT title FROM campaigns WHERE id = ?`, [
+    access.campaignId,
+  ]);
 
   await createNotification({
     userId: inviteeId,
@@ -319,7 +319,7 @@ export async function createInvitation(
     linkPath: `/campaigns`,
   });
 
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM invitations WHERE id = ?`, [
+  const rows = await query<DbRow[]>(`SELECT * FROM invitations WHERE id = ?`, [
     res.insertId,
   ]);
   return rows[0];
@@ -327,7 +327,7 @@ export async function createInvitation(
 
 export async function listCampaignInvitations(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT i.*, u.username, p.display_name
      FROM invitations i
      JOIN users u ON u.id = i.invitee_id
@@ -339,7 +339,7 @@ export async function listCampaignInvitations(campaignId: number, userId: number
 }
 
 export async function listMyInvitations(userId: number) {
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT i.*, c.title AS campaign_title, s.name AS system_name, p.display_name AS invited_by_name
      FROM invitations i
      JOIN campaigns c ON c.id = i.campaign_id
@@ -357,12 +357,12 @@ export async function respondInvitation(
   accept: boolean
 ) {
   return withTransaction(async (conn) => {
-    const [rows] = await conn.execute<RowDataPacket[]>(
+    const rows = await conn.query(
       `SELECT i.*, c.max_players, c.title AS campaign_title
        FROM invitations i
        JOIN campaigns c ON c.id = i.campaign_id
        WHERE i.id = ? AND i.invitee_id = ?
-       FOR UPDATE`,
+       FOR UPDATE OF i`,
       [invitationId, userId]
     );
     if (rows.length === 0) throw Errors.notFound('Invitation not found.');
@@ -377,14 +377,14 @@ export async function respondInvitation(
 
     if (!accept) {
       await conn.execute(
-        `UPDATE invitations SET status = 'declined', responded_at = UTC_TIMESTAMP() WHERE id = ?`,
+        `UPDATE invitations SET status = 'declined', responded_at = NOW() WHERE id = ?`,
         [invitationId]
       );
       return { id: invitationId, status: 'declined' };
     }
 
     await conn.execute(`SELECT id FROM campaigns WHERE id = ? FOR UPDATE`, [inv.campaign_id]);
-    const [[countRow]] = await conn.execute<RowDataPacket[]>(
+    const [countRow] = await conn.query(
       `SELECT COUNT(*) AS cnt FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
       [inv.campaign_id]
     );
@@ -393,13 +393,14 @@ export async function respondInvitation(
     }
 
     await conn.execute(
-      `UPDATE invitations SET status = 'accepted', responded_at = UTC_TIMESTAMP() WHERE id = ?`,
+      `UPDATE invitations SET status = 'accepted', responded_at = NOW() WHERE id = ?`,
       [invitationId]
     );
     await conn.execute(
       `INSERT INTO campaign_members (campaign_id, user_id, role, status)
        VALUES (?, ?, 'player', 'active')
-       ON DUPLICATE KEY UPDATE status = 'active', left_at = NULL`,
+       ON CONFLICT (campaign_id, user_id)
+       DO UPDATE SET status = 'active', left_at = NULL`,
       [inv.campaign_id, userId]
     );
 

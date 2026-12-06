@@ -5,7 +5,7 @@ import { created, ok } from '../../lib/response';
 import { Errors } from '../../lib/errors';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
-import { imageUpload } from '../uploads/upload.middleware';
+import { imageUpload, persistUploadedImage } from '../uploads/upload.middleware';
 import {
   assignQuest,
   changeQuestStatus,
@@ -147,7 +147,8 @@ questsRouter.post(
       throw Errors.validation('Image file is required.', { file: 'Select an image file.' });
     }
     const id = parseIdParam(req.params.id);
-    ok(res, await updateQuestImage(id, req.user!.id, `/uploads/${req.file.filename}`));
+    const imageUrl = await persistUploadedImage(req.file, `quests/${id}`);
+    ok(res, await updateQuestImage(id, req.user!.id, imageUrl));
   })
 );
 

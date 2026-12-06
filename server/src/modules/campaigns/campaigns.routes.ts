@@ -4,7 +4,7 @@ import { created, ok, parsePagination } from '../../lib/response';
 import { Errors } from '../../lib/errors';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
-import { imageUpload } from '../uploads/upload.middleware';
+import { imageUpload, persistUploadedImage } from '../uploads/upload.middleware';
 import {
   campaignStatusSchema,
   createCampaignSchema,
@@ -194,7 +194,8 @@ campaignsRouter.post(
       throw Errors.validation('Cover image file is required.', { file: 'Select an image file.' });
     }
     const id = parseIdParam(req.params.id);
-    ok(res, await updateCampaignCover(id, req.user!.id, `/uploads/${req.file.filename}`));
+    const coverUrl = await persistUploadedImage(req.file, `campaigns/${id}`);
+    ok(res, await updateCampaignCover(id, req.user!.id, coverUrl));
   })
 );
 

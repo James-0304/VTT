@@ -1,9 +1,8 @@
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { z } from 'zod';
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { env } from '../config/env';
-import { execute, query } from '../config/db';
+import { DbRow, execute, query } from '../config/db';
 import { verifyAccessToken, AuthUser } from '../middleware/auth';
 import { evaluateDiceFormula } from '../lib/dice';
 import { setNotificationIo } from '../modules/notifications/notifications.service';
@@ -181,7 +180,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         }
         const { sessionId, password } = parsed.data;
 
-        const sessions = await query<RowDataPacket[]>(
+        const sessions = await query<DbRow[]>(
           `SELECT s.*, c.owner_id, c.title AS campaign_title,
                   gr.id AS room_id, gr.name AS room_name, gr.password_hash, gr.active_scene_id, gr.chat_locked
            FROM sessions s
@@ -196,7 +195,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const session = sessions[0];
         const isOwner = Number(session.owner_id) === state.user.id;
 
-        const members = await query<RowDataPacket[]>(
+        const members = await query<DbRow[]>(
           `SELECT id, character_id FROM campaign_members WHERE campaign_id = ? AND user_id = ? AND status = 'active'`,
           [session.campaign_id, state.user.id]
         );
@@ -231,7 +230,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           disconnectTimers.delete(key);
         }
 
-        const profileRows = await query<RowDataPacket[]>(
+        const profileRows = await query<DbRow[]>(
           `SELECT display_name FROM profiles WHERE user_id = ?`,
           [state.user.id]
         );
@@ -256,7 +255,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
 
         let activeScene = null;
         if (session.active_scene_id) {
-          const sceneRows = await query<RowDataPacket[]>(
+          const sceneRows = await query<DbRow[]>(
             `SELECT * FROM scenes WHERE id = ?`,
             [session.active_scene_id]
           );
@@ -312,9 +311,9 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const whisperCond = "AND (cm.channel <> 'gm_whisper' OR cm.recipient_id = ? OR cm.user_id = ?)";
         const chatParams: unknown[] = [sessionId, state.user.id, state.user.id, parsed.data.lastChatId];
 
-        const missedChat = await query<RowDataPacket[]>(
+        const missedChat = await query<DbRow[]>(
           `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id,
-                  IF(cm.is_removed = 1, '[message removed]', cm.body) AS body,
+                  CASE WHEN cm.is_removed THEN '[message removed]' ELSE cm.body END AS body,
                   cm.is_removed, cm.created_at,
                   u.username, p.display_name, ch.name AS character_name,
                   ru.username AS recipient_username, rp.display_name AS recipient_display_name
@@ -330,7 +329,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         );
 
         const visCond = state.isOwner ? '' : "AND dr.visibility = 'public'";
-        const missedRolls = await query<RowDataPacket[]>(
+        const missedRolls = await query<DbRow[]>(
           `SELECT dr.*, u.username, p.display_name, ch.name AS character_name
            FROM dice_rolls dr
            JOIN users u ON u.id = dr.user_id
@@ -341,7 +340,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           [sessionId, parsed.data.lastRollId]
         );
 
-        const sceneRows = await query<RowDataPacket[]>(
+        const sceneRows = await query<DbRow[]>(
           `SELECT sc.* FROM sessions s
            JOIN game_rooms gr ON gr.id = s.room_id
            JOIN scenes sc ON sc.id = gr.active_scene_id
@@ -377,13 +376,13 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           if (sessionMuted.get(state.sessionId)?.has(state.user.id)) {
             return ackErr(ack, 'MUTED', 'You are currently muted by the Game Master.');
           }
-          const lockRows = await query<RowDataPacket[]>(
+          const lockRows = await query<DbRow[]>(
             `SELECT gr.chat_locked FROM sessions s
              JOIN game_rooms gr ON gr.id = s.room_id
              WHERE s.id = ?`,
             [state.sessionId]
           );
-          if (lockRows[0] && Number(lockRows[0].chat_locked) === 1) {
+          if (Boolean(lockRows[0]?.chat_locked)) {
             return ackErr(ack, 'CHAT_LOCKED', 'Room chat is currently locked by the Game Master.');
           }
         }
@@ -402,11 +401,11 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
 
         const res = await execute(
           `INSERT INTO chat_messages (session_id, user_id, character_id, channel, body)
-           VALUES (?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?) RETURNING id`,
           [state.sessionId, state.user.id, charId, channel, body]
         );
 
-        const rows = await query<RowDataPacket[]>(
+        const rows = await query<DbRow[]>(
           `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id, cm.body, cm.is_removed, cm.created_at,
                   u.username, p.display_name, ch.name AS character_name
            FROM chat_messages cm
@@ -439,7 +438,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           return ackErr(ack, 'VALIDATION_ERROR', 'Cannot send a direct message to yourself.');
         }
 
-        const recipientRows = await query<RowDataPacket[]>(
+        const recipientRows = await query<DbRow[]>(
           `SELECT u.id FROM users u
            WHERE u.id = ? AND (
              u.id = (SELECT owner_id FROM campaigns WHERE id = ?)
@@ -453,10 +452,10 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
 
         const res = await execute(
           `INSERT INTO chat_messages (session_id, user_id, character_id, channel, recipient_id, body)
-           VALUES (?, ?, ?, 'gm_whisper', ?, ?)`,
+           VALUES (?, ?, ?, 'gm_whisper', ?, ?) RETURNING id`,
           [state.sessionId, state.user.id, state.characterId ?? null, parsed.data.recipientId, parsed.data.body]
         );
-        const rows = await query<RowDataPacket[]>(
+        const rows = await query<DbRow[]>(
           `SELECT cm.id, cm.session_id, cm.user_id, cm.character_id, cm.channel, cm.recipient_id, cm.body, cm.is_removed, cm.created_at,
                   u.username, p.display_name, ch.name AS character_name,
                   ru.username AS recipient_username, rp.display_name AS recipient_display_name
@@ -488,7 +487,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid messageId.');
 
         await execute(
-          `UPDATE chat_messages SET is_removed = 1 WHERE id = ? AND session_id = ?`,
+          `UPDATE chat_messages SET is_removed = TRUE WHERE id = ? AND session_id = ?`,
           [parsed.data.messageId, state.sessionId]
         );
         io.to(`session:${state.sessionId}`).emit('chat:removed', {
@@ -513,7 +512,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
 
         const res = await execute(
           `INSERT INTO dice_rolls (session_id, user_id, character_id, formula, label, results, total, visibility)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           [
             state.sessionId,
             state.user.id,
@@ -526,7 +525,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
           ]
         );
 
-        const rows = await query<RowDataPacket[]>(
+        const rows = await query<DbRow[]>(
           `SELECT dr.*, u.username, p.display_name, ch.name AS character_name
            FROM dice_rolls dr
            JOIN users u ON u.id = dr.user_id
@@ -563,7 +562,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const parsed = scenePublishSchema.safeParse(raw);
         if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid sceneId.');
 
-        const scenes = await query<RowDataPacket[]>(
+        const scenes = await query<DbRow[]>(
           `SELECT * FROM scenes WHERE id = ? AND campaign_id = ?`,
           [parsed.data.sceneId, state.campaignId]
         );
@@ -576,7 +575,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         ]);
 
         const updated = (
-          await query<RowDataPacket[]>(`SELECT * FROM scenes WHERE id = ?`, [parsed.data.sceneId])
+          await query<DbRow[]>(`SELECT * FROM scenes WHERE id = ?`, [parsed.data.sceneId])
         )[0];
 
         io.to(`session:${state.sessionId}`).emit('scene:changed', { scene: updated });
@@ -620,7 +619,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
         const parsed = lockChatSchema.safeParse(raw);
         if (!parsed.success) return ackErr(ack, 'VALIDATION_ERROR', 'Invalid lock_chat payload.');
         await execute(`UPDATE game_rooms SET chat_locked = ? WHERE campaign_id = ?`, [
-          parsed.data.locked ? 1 : 0,
+          parsed.data.locked,
           state.campaignId,
         ]);
         io.to(`session:${state.sessionId}`).emit('room:chat_locked', {

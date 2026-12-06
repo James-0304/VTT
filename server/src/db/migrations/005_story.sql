@@ -1,64 +1,62 @@
 CREATE TABLE IF NOT EXISTS scenes (
-  id               BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  campaign_id      BIGINT UNSIGNED NOT NULL,
-  chapter_id       BIGINT UNSIGNED NULL,
+  id               BIGSERIAL PRIMARY KEY,
+  campaign_id      BIGINT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  chapter_id       BIGINT NULL REFERENCES chapters(id) ON DELETE SET NULL,
   title            VARCHAR(150) NOT NULL,
   description      TEXT NULL,
   location_text    VARCHAR(255) NULL,
   environment_text VARCHAR(255) NULL,
   image_url        VARCHAR(500) NULL,
-  status           ENUM('draft','published') NOT NULL DEFAULT 'draft',
-  position         SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
-  FOREIGN KEY (chapter_id)  REFERENCES chapters(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+  status           TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
+  position         SMALLINT NOT NULL DEFAULT 0,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER trg_scenes_updated_at
+  BEFORE UPDATE ON scenes
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE IF NOT EXISTS npcs (
-  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  campaign_id   BIGINT UNSIGNED NOT NULL,
+  id            BIGSERIAL PRIMARY KEY,
+  campaign_id   BIGINT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   name          VARCHAR(100) NOT NULL,
   portrait_url  VARCHAR(500) NULL,
   summary       TEXT NULL,
   background    TEXT NULL,
   relationships TEXT NULL,
-  is_revealed   TINYINT(1) NOT NULL DEFAULT 0,
-  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+  is_revealed   BOOLEAN NOT NULL DEFAULT FALSE
+);
 
 CREATE TABLE IF NOT EXISTS scene_npcs (
-  scene_id BIGINT UNSIGNED NOT NULL,
-  npc_id   BIGINT UNSIGNED NOT NULL,
-  PRIMARY KEY (scene_id, npc_id),
-  FOREIGN KEY (scene_id) REFERENCES scenes(id) ON DELETE CASCADE,
-  FOREIGN KEY (npc_id)   REFERENCES npcs(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+  scene_id BIGINT NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
+  npc_id   BIGINT NOT NULL REFERENCES npcs(id) ON DELETE CASCADE,
+  PRIMARY KEY (scene_id, npc_id)
+);
 
 CREATE TABLE IF NOT EXISTS story_events (
-  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  campaign_id BIGINT UNSIGNED NOT NULL,
-  scene_id    BIGINT UNSIGNED NULL,
-  quest_id    BIGINT UNSIGNED NULL,
-  session_id  BIGINT UNSIGNED NULL,
+  id          BIGSERIAL PRIMARY KEY,
+  campaign_id BIGINT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  scene_id    BIGINT NULL REFERENCES scenes(id) ON DELETE SET NULL,
+  quest_id    BIGINT NULL REFERENCES quests(id) ON DELETE SET NULL,
+  session_id  BIGINT NULL,
   title       VARCHAR(150) NOT NULL,
   description TEXT NULL,
-  is_public   TINYINT(1) NOT NULL DEFAULT 1,
-  occurred_at DATETIME NULL,
-  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
-  FOREIGN KEY (scene_id)    REFERENCES scenes(id) ON DELETE SET NULL,
-  FOREIGN KEY (quest_id)    REFERENCES quests(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+  is_public   BOOLEAN NOT NULL DEFAULT TRUE,
+  occurred_at TIMESTAMPTZ NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS gm_notes (
-  id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  campaign_id BIGINT UNSIGNED NOT NULL,
-  author_id   BIGINT UNSIGNED NOT NULL,
+  id          BIGSERIAL PRIMARY KEY,
+  campaign_id BIGINT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  author_id   BIGINT NOT NULL REFERENCES users(id),
   title       VARCHAR(150) NULL,
   body        TEXT NOT NULL,
-  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  FOREIGN KEY (campaign_id) REFERENCES campaigns(id) ON DELETE CASCADE,
-  FOREIGN KEY (author_id)   REFERENCES users(id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER trg_gm_notes_updated_at
+  BEFORE UPDATE ON gm_notes
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();

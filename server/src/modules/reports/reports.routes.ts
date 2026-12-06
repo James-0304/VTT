@@ -1,11 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { RowDataPacket } from 'mysql2/promise';
 import { Parser as CsvParser } from 'json2csv';
 import PDFDocument from 'pdfkit';
 import { asyncHandler } from '../../lib/asyncHandler';
 import { ok } from '../../lib/response';
-import { execute, query } from '../../config/db';
+import { DbRow, execute, query } from '../../config/db';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
@@ -37,18 +36,18 @@ reportsRouter.get(
   asyncHandler(async (req, res) => {
     const userId = req.user!.id;
     const [[counts]] = [
-      await query<RowDataPacket[]>(
+      await query<DbRow[]>(
         `SELECT
            (SELECT COUNT(*) FROM campaigns WHERE owner_id = ? AND deleted_at IS NULL) AS total_campaigns,
            (SELECT COUNT(*) FROM applications a JOIN campaigns c ON c.id = a.campaign_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND a.status = 'pending') AS pending_applications,
            (SELECT COUNT(*) FROM character_reviews cr JOIN campaigns c ON c.id = cr.campaign_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND cr.status = 'pending') AS pending_character_reviews,
            (SELECT COUNT(*) FROM quests q JOIN campaigns c ON c.id = q.campaign_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND q.status IN ('available', 'active')) AS active_quests,
-           (SELECT COUNT(*) FROM sessions s JOIN campaigns c ON c.id = s.campaign_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND s.status IN ('scheduled', 'live') AND s.starts_at >= UTC_TIMESTAMP()) AS upcoming_sessions`,
+           (SELECT COUNT(*) FROM sessions s JOIN campaigns c ON c.id = s.campaign_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND s.status IN ('scheduled', 'live') AND s.starts_at >= NOW()) AS upcoming_sessions`,
         [userId, userId, userId, userId, userId]
       ),
     ];
 
-    const pendingApplications = await query<RowDataPacket[]>(
+    const pendingApplications = await query<DbRow[]>(
       `SELECT a.id, a.campaign_id, a.created_at, c.title AS campaign_title,
               u.username, p.display_name, ch.name AS character_name
        FROM applications a
@@ -61,7 +60,7 @@ reportsRouter.get(
       [userId]
     );
 
-    const upcomingSessions = await query<RowDataPacket[]>(
+    const upcomingSessions = await query<DbRow[]>(
       `SELECT s.*, c.title AS campaign_title
        FROM sessions s
        JOIN campaigns c ON c.id = s.campaign_id
@@ -78,7 +77,7 @@ async function buildCampaignReport(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
 
   const [[campaign]] = [
-    await query<RowDataPacket[]>(
+    await query<DbRow[]>(
       `SELECT c.id, c.title, c.status, c.max_players, s.name AS system_name, g.name AS genre_name
        FROM campaigns c
        JOIN rpg_systems s ON s.id = c.system_id
@@ -88,18 +87,18 @@ async function buildCampaignReport(campaignId: number, userId: number) {
     ),
   ];
 
-  const questSummary = await query<RowDataPacket[]>(
+  const questSummary = await query<DbRow[]>(
     `SELECT status, COUNT(*) AS count FROM quests WHERE campaign_id = ? GROUP BY status`,
     [campaignId]
   );
 
-  const quests = await query<RowDataPacket[]>(
+  const quests = await query<DbRow[]>(
     `SELECT id, title, category, difficulty, status, published_at, closed_at
      FROM quests WHERE campaign_id = ? ORDER BY created_at DESC`,
     [campaignId]
   );
 
-  const attendance = await query<RowDataPacket[]>(
+  const attendance = await query<DbRow[]>(
     `SELECT u.username, p.display_name,
             SUM(CASE WHEN sat.status = 'present' THEN 1 ELSE 0 END) AS present_count,
             SUM(CASE WHEN sat.status = 'late' THEN 1 ELSE 0 END) AS late_count,
@@ -115,7 +114,7 @@ async function buildCampaignReport(campaignId: number, userId: number) {
   );
 
   const [[sessionStats]] = [
-    await query<RowDataPacket[]>(
+    await query<DbRow[]>(
       `SELECT COUNT(*) AS total_sessions,
               SUM(CASE WHEN status = 'ended' THEN 1 ELSE 0 END) AS ended_sessions
        FROM sessions WHERE campaign_id = ?`,
@@ -198,7 +197,7 @@ reportsRouter.get(
     const cond = access.isOwner ? '' : "AND status = 'published'";
     ok(
       res,
-      await query<RowDataPacket[]>(
+      await query<DbRow[]>(
         `SELECT a.*, p.display_name AS author_name
          FROM announcements a
          JOIN profiles p ON p.user_id = a.author_id
@@ -219,11 +218,12 @@ reportsRouter.post(
     await requireCampaignOwner(campaignId, req.user!.id);
     const resDb = await execute(
       `INSERT INTO announcements (campaign_id, author_id, title, body, status, published_at)
-       VALUES (?, ?, ?, ?, ?, ${req.body.status === 'published' ? 'UTC_TIMESTAMP()' : 'NULL'})`,
+       VALUES (?, ?, ?, ?, ?, ${req.body.status === 'published' ? 'NOW()' : 'NULL'})
+       RETURNING id`,
       [campaignId, req.user!.id, req.body.title, req.body.body, req.body.status]
     );
     if (req.body.status === 'published') {
-      const members = await query<RowDataPacket[]>(
+      const members = await query<DbRow[]>(
         `SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
         [campaignId]
       );
@@ -237,7 +237,7 @@ reportsRouter.post(
         });
       }
     }
-    const rows = await query<RowDataPacket[]>(`SELECT * FROM announcements WHERE id = ?`, [
+    const rows = await query<DbRow[]>(`SELECT * FROM announcements WHERE id = ?`, [
       resDb.insertId,
     ]);
     res.status(201).json({ data: rows[0] });
@@ -253,7 +253,7 @@ reportsRouter.post(
     await requireCampaignOwner(campaignId, req.user!.id);
     let recipients: number[] = req.body.recipientIds ?? [];
     if (recipients.length === 0) {
-      const members = await query<RowDataPacket[]>(
+      const members = await query<DbRow[]>(
         `SELECT user_id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
         [campaignId]
       );
@@ -283,7 +283,7 @@ reportsRouter.post(
   asyncHandler(async (req, res) => {
     const resDb = await execute(
       `INSERT INTO reports (reporter_id, campaign_id, target_type, target_id, reason)
-       VALUES (?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?) RETURNING id`,
       [
         req.user!.id,
         req.body.campaignId ?? null,
@@ -292,7 +292,7 @@ reportsRouter.post(
         req.body.reason,
       ]
     );
-    const rows = await query<RowDataPacket[]>(`SELECT * FROM reports WHERE id = ?`, [
+    const rows = await query<DbRow[]>(`SELECT * FROM reports WHERE id = ?`, [
       resDb.insertId,
     ]);
     res.status(201).json({ data: rows[0] });
@@ -307,7 +307,7 @@ reportsRouter.get(
     await requireCampaignOwner(campaignId, req.user!.id);
     ok(
       res,
-      await query<RowDataPacket[]>(
+      await query<DbRow[]>(
         `SELECT r.*, u.username AS reporter_username
          FROM reports r JOIN users u ON u.id = r.reporter_id
          WHERE r.campaign_id = ? ORDER BY r.created_at DESC`,

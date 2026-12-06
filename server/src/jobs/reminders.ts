@@ -1,6 +1,5 @@
 import cron from 'node-cron';
-import { RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../config/db';
+import { DbRow, execute, query, withTransaction } from '../config/db';
 import { sendMail } from '../lib/mailer';
 import { createNotification } from '../modules/notifications/notifications.service';
 
@@ -8,23 +7,23 @@ export async function processDueReminders(): Promise<number> {
   const emailQueue: Array<{ to: string; subject: string; text: string }> = [];
 
   const sentCount = await withTransaction(async (conn) => {
-    const [due] = await conn.execute<RowDataPacket[]>(
+    const due = await conn.query(
       `SELECT r.id, r.session_id, r.kind, s.title AS session_title, s.campaign_id, s.starts_at,
               c.title AS campaign_title
        FROM reminders r
        JOIN sessions s ON s.id = r.session_id
        JOIN campaigns c ON c.id = s.campaign_id
-       WHERE r.sent_at IS NULL AND r.remind_at <= UTC_TIMESTAMP() AND s.status = 'scheduled'
-       FOR UPDATE`
+       WHERE r.sent_at IS NULL AND r.remind_at <= NOW() AND s.status = 'scheduled'
+       FOR UPDATE OF r`
     );
 
     if (due.length === 0) return 0;
 
     let count = 0;
     for (const rem of due) {
-      await conn.execute(`UPDATE reminders SET sent_at = UTC_TIMESTAMP() WHERE id = ?`, [rem.id]);
+      await conn.execute(`UPDATE reminders SET sent_at = NOW() WHERE id = ?`, [rem.id]);
 
-      const [members] = await conn.execute<RowDataPacket[]>(
+      const members = await conn.query(
         `SELECT u.id AS user_id, u.email, p.notify_email, p.notify_in_app, p.display_name
          FROM users u
          LEFT JOIN profiles p ON p.user_id = u.id
@@ -37,7 +36,7 @@ export async function processDueReminders(): Promise<number> {
       );
 
       for (const m of members) {
-        if (Number(m.notify_in_app ?? 1) === 1) {
+        if (Boolean(m.notify_in_app ?? true)) {
           await createNotification(
             {
               userId: Number(m.user_id),
@@ -49,7 +48,7 @@ export async function processDueReminders(): Promise<number> {
             conn
           );
         }
-        if (Number(m.notify_email ?? 1) === 1 && m.email) {
+        if (Boolean(m.notify_email ?? true) && m.email) {
           const startsAt = new Date(rem.starts_at).toUTCString();
           emailQueue.push({
             to: String(m.email),
@@ -74,14 +73,14 @@ export async function processDueReminders(): Promise<number> {
 }
 
 export async function expireOverdueQuests(): Promise<number> {
-  const overdue = await query<RowDataPacket[]>(
+  const overdue = await query<DbRow[]>(
     `SELECT id, status FROM quests
-     WHERE deadline_at IS NOT NULL AND deadline_at < UTC_TIMESTAMP()
+     WHERE deadline_at IS NOT NULL AND deadline_at < NOW()
        AND status IN ('available', 'active')`
   );
   for (const q of overdue) {
     await execute(
-      `UPDATE quests SET status = 'expired', closed_at = UTC_TIMESTAMP() WHERE id = ?`,
+      `UPDATE quests SET status = 'expired', closed_at = NOW() WHERE id = ?`,
       [q.id]
     );
     await execute(

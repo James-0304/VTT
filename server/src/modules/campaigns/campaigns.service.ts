@@ -1,5 +1,4 @@
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
 
@@ -25,7 +24,7 @@ export async function discoverCampaigns(userId: number, filters: DiscoverQuery) 
   const params: unknown[] = [];
 
   if (filters.q) {
-    conditions.push('(c.title LIKE ? OR c.description LIKE ?)');
+    conditions.push('(c.title ILIKE ? OR c.description ILIKE ?)');
     const like = `%${filters.q}%`;
     params.push(like, like);
   }
@@ -42,14 +41,16 @@ export async function discoverCampaigns(userId: number, filters: DiscoverQuery) 
     params.push(filters.difficulty);
   }
   if (filters.featured) {
-    conditions.push('c.is_featured = 1');
+    conditions.push('c.is_featured = TRUE');
+  }
+  if (filters.minSlots !== undefined && filters.minSlots > 0) {
+    conditions.push(
+      `GREATEST(0, c.max_players::int - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) >= ?`
+    );
+    params.push(filters.minSlots);
   }
 
   const whereSql = conditions.join(' AND ');
-  const havingSql =
-    filters.minSlots !== undefined && filters.minSlots > 0
-      ? 'HAVING open_slots >= ?'
-      : '';
 
   const orderBy =
     filters.sort === 'popular'
@@ -64,7 +65,7 @@ export async function discoverCampaigns(userId: number, filters: DiscoverQuery) 
            g.name AS genre_name, g.slug AS genre_slug,
            u.username AS owner_username, p.display_name AS owner_display_name,
            (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active') AS member_count,
-           GREATEST(0, CAST(c.max_players AS SIGNED) - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots,
+           GREATEST(0, c.max_players::int - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots,
            (SELECT COUNT(*) FROM favorites f WHERE f.campaign_id = c.id) AS favorite_count,
            ((SELECT COUNT(*) FROM favorites f WHERE f.campaign_id = c.id) +
             (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS popularity_score,
@@ -75,43 +76,25 @@ export async function discoverCampaigns(userId: number, filters: DiscoverQuery) 
     JOIN users u ON u.id = c.owner_id
     JOIN profiles p ON p.user_id = u.id
     WHERE ${whereSql}
-    ${havingSql}
     ORDER BY ${orderBy}
     LIMIT ? OFFSET ?`;
 
-  const rowParams = [
-    userId,
-    ...params,
-    ...(filters.minSlots && filters.minSlots > 0 ? [filters.minSlots] : []),
-    filters.pageSize,
-    filters.offset,
-  ];
-  const items = await query<RowDataPacket[]>(selectSql, rowParams);
+  const rowParams = [userId, ...params, filters.pageSize, filters.offset];
+  const items = await query<DbRow[]>(selectSql, rowParams);
 
-  const countSql = `
-    SELECT COUNT(*) AS total FROM (
-      SELECT c.id,
-             GREATEST(0, CAST(c.max_players AS SIGNED) - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots
-      FROM campaigns c
-      WHERE ${whereSql}
-      ${havingSql}
-    ) sub`;
-  const countParams = [
-    ...params,
-    ...(filters.minSlots && filters.minSlots > 0 ? [filters.minSlots] : []),
-  ];
-  const [[countRow]] = [await query<RowDataPacket[]>(countSql, countParams)];
+  const countSql = `SELECT COUNT(*) AS total FROM campaigns c WHERE ${whereSql}`;
+  const [countRow] = await query<DbRow[]>(countSql, params);
 
   return { items, total: Number(countRow.total) };
 }
 
 export async function getCampaignDetail(campaignId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT c.*, s.name AS system_name, s.slug AS system_slug,
             g.name AS genre_name, g.slug AS genre_slug,
             u.username AS owner_username, p.display_name AS owner_display_name, p.avatar_url AS owner_avatar_url,
             (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active') AS member_count,
-            GREATEST(0, CAST(c.max_players AS SIGNED) - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots,
+            GREATEST(0, c.max_players::int - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots,
             EXISTS(SELECT 1 FROM favorites f WHERE f.campaign_id = c.id AND f.user_id = ?) AS is_favorite
      FROM campaigns c
      JOIN rpg_systems s ON s.id = c.system_id
@@ -129,14 +112,14 @@ export async function getCampaignDetail(campaignId: number, userId: number) {
   const campaign = rows[0];
   const isOwner = Number(campaign.owner_id) === userId;
 
-  const membership = await query<RowDataPacket[]>(
+  const membership = await query<DbRow[]>(
     `SELECT id, role, character_id, status FROM campaign_members WHERE campaign_id = ? AND user_id = ? AND status = 'active'`,
     [campaignId, userId]
   );
   const isMember = membership.length > 0;
 
   if (campaign.visibility === 'private' && !isOwner && !isMember) {
-    const invited = await query<RowDataPacket[]>(
+    const invited = await query<DbRow[]>(
       `SELECT 1 FROM invitations WHERE campaign_id = ? AND invitee_id = ? AND status = 'pending' LIMIT 1`,
       [campaignId, userId]
     );
@@ -149,12 +132,12 @@ export async function getCampaignDetail(campaignId: number, userId: number) {
     throw Errors.notFound('Campaign not found.');
   }
 
-  const chapters = await query<RowDataPacket[]>(
+  const chapters = await query<DbRow[]>(
     `SELECT id, title, summary, position, status FROM chapters WHERE campaign_id = ? ORDER BY position ASC`,
     [campaignId]
   );
 
-  const myApplication = await query<RowDataPacket[]>(
+  const myApplication = await query<DbRow[]>(
     `SELECT id, status, waitlist_position, character_id, created_at
      FROM applications
      WHERE campaign_id = ? AND user_id = ? AND status IN ('pending', 'waitlisted')
@@ -173,16 +156,16 @@ export async function getCampaignDetail(campaignId: number, userId: number) {
 }
 
 export async function getRecommendedCampaigns(userId: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT c.id, c.title, c.description, c.difficulty, c.max_players, c.status, c.recruitment_open,
             s.name AS system_name, g.name AS genre_name,
             p.display_name AS owner_display_name,
-            GREATEST(0, CAST(c.max_players AS SIGNED) - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots
+            GREATEST(0, c.max_players::int - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots
      FROM campaigns c
      JOIN rpg_systems s ON s.id = c.system_id
      JOIN genres g ON g.id = c.genre_id
      JOIN profiles p ON p.user_id = c.owner_id
-     WHERE c.deleted_at IS NULL AND c.visibility = 'public' AND c.status = 'recruiting' AND c.recruitment_open = 1
+     WHERE c.deleted_at IS NULL AND c.visibility = 'public' AND c.status = 'recruiting' AND c.recruitment_open = TRUE
        AND c.owner_id <> ?
        AND (
          c.system_id IN (SELECT system_id FROM user_systems WHERE user_id = ?)
@@ -196,7 +179,7 @@ export async function getRecommendedCampaigns(userId: number) {
 }
 
 export async function toggleFavorite(userId: number, campaignId: number, add: boolean) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT id FROM campaigns WHERE id = ? AND deleted_at IS NULL`,
     [campaignId]
   );
@@ -204,10 +187,10 @@ export async function toggleFavorite(userId: number, campaignId: number, add: bo
     throw Errors.notFound('Campaign not found.');
   }
   if (add) {
-    await execute(`INSERT IGNORE INTO favorites (user_id, campaign_id) VALUES (?, ?)`, [
-      userId,
-      campaignId,
-    ]);
+    await execute(
+      `INSERT INTO favorites (user_id, campaign_id) VALUES (?, ?) ON CONFLICT (user_id, campaign_id) DO NOTHING`,
+      [userId, campaignId]
+    );
   } else {
     await execute(`DELETE FROM favorites WHERE user_id = ? AND campaign_id = ?`, [
       userId,
@@ -218,10 +201,10 @@ export async function toggleFavorite(userId: number, campaignId: number, add: bo
 }
 
 export async function listMyFavorites(userId: number) {
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT c.id, c.title, c.description, c.difficulty, c.max_players, c.status, c.recruitment_open,
             s.name AS system_name, g.name AS genre_name, p.display_name AS owner_display_name,
-            GREATEST(0, CAST(c.max_players AS SIGNED) - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots
+            GREATEST(0, c.max_players::int - (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active')) AS open_slots
      FROM favorites f
      JOIN campaigns c ON c.id = f.campaign_id
      JOIN rpg_systems s ON s.id = c.system_id
@@ -251,7 +234,7 @@ export async function createCampaign(
   const res = await execute(
     `INSERT INTO campaigns
      (owner_id, title, description, story_background, system_id, genre_id, difficulty, max_players, requirements, preferred_experience, visibility, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft') RETURNING id`,
     [
       userId,
       input.title,
@@ -307,7 +290,7 @@ export async function updateCampaign(
 
 export async function deleteCampaign(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
-  await execute(`UPDATE campaigns SET deleted_at = UTC_TIMESTAMP() WHERE id = ?`, [campaignId]);
+  await execute(`UPDATE campaigns SET deleted_at = NOW() WHERE id = ?`, [campaignId]);
 }
 
 export async function publishCampaign(campaignId: number, userId: number) {
@@ -315,8 +298,8 @@ export async function publishCampaign(campaignId: number, userId: number) {
   await execute(
     `UPDATE campaigns
      SET status = 'recruiting',
-         recruitment_open = 1,
-         published_at = COALESCE(published_at, UTC_TIMESTAMP())
+         recruitment_open = TRUE,
+         published_at = COALESCE(published_at, NOW())
      WHERE id = ?`,
     [campaignId]
   );
@@ -326,7 +309,7 @@ export async function publishCampaign(campaignId: number, userId: number) {
 export async function archiveCampaign(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
   await execute(
-    `UPDATE campaigns SET status = 'archived', recruitment_open = 0 WHERE id = ?`,
+    `UPDATE campaigns SET status = 'archived', recruitment_open = FALSE WHERE id = ?`,
     [campaignId]
   );
   return getCampaignDetail(campaignId, userId);
@@ -334,12 +317,12 @@ export async function archiveCampaign(campaignId: number, userId: number) {
 
 export async function changeCampaignStatus(campaignId: number, userId: number, status: string) {
   await requireCampaignOwner(campaignId, userId);
-  const completedClause = status === 'completed' ? ', completed_at = UTC_TIMESTAMP()' : '';
+  const completedClause = status === 'completed' ? ', completed_at = NOW()' : '';
   const recruitClause =
     status === 'recruiting'
-      ? ', recruitment_open = 1, published_at = COALESCE(published_at, UTC_TIMESTAMP())'
+      ? ', recruitment_open = TRUE, published_at = COALESCE(published_at, NOW())'
       : status === 'archived' || status === 'completed'
-      ? ', recruitment_open = 0'
+      ? ', recruitment_open = FALSE'
       : '';
   await execute(
     `UPDATE campaigns SET status = ? ${completedClause} ${recruitClause} WHERE id = ?`,
@@ -355,7 +338,7 @@ export async function setRecruitmentOpen(
 ) {
   await requireCampaignOwner(campaignId, userId);
   await execute(`UPDATE campaigns SET recruitment_open = ? WHERE id = ?`, [
-    recruitmentOpen ? 1 : 0,
+    recruitmentOpen,
     campaignId,
   ]);
   return getCampaignDetail(campaignId, userId);
@@ -371,14 +354,14 @@ export async function listMyCampaigns(
   userId: number,
   role?: string,
   status?: string
-): Promise<RowDataPacket[]> {
+): Promise<DbRow[]> {
   const params: unknown[] = [];
   const statusCond = status ? 'AND c.status = ?' : '';
 
   if (role === 'owner') {
     params.push(userId);
     if (status) params.push(status);
-    return query<RowDataPacket[]>(
+    return query<DbRow[]>(
       `SELECT c.*, s.name AS system_name, g.name AS genre_name,
               'owner' AS my_role,
               (SELECT COUNT(*) FROM campaign_members cm WHERE cm.campaign_id = c.id AND cm.status = 'active') AS member_count
@@ -394,7 +377,7 @@ export async function listMyCampaigns(
   if (role === 'member') {
     params.push(userId);
     if (status) params.push(status);
-    return query<RowDataPacket[]>(
+    return query<DbRow[]>(
       `SELECT c.*, s.name AS system_name, g.name AS genre_name,
               cm.role AS my_role, cm.character_id,
               p.display_name AS owner_display_name,
@@ -418,7 +401,7 @@ export async function listMyCampaigns(
 
 export async function listChapters(campaignId: number, userId: number) {
   await requireCampaignMemberOrOwner(campaignId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT id, campaign_id, title, summary, position, status FROM chapters WHERE campaign_id = ? ORDER BY position ASC`,
     [campaignId]
   );
@@ -430,18 +413,16 @@ export async function createChapter(
   input: { title: string; summary?: string | null; status: string }
 ) {
   await requireCampaignOwner(campaignId, userId);
-  const [[maxRow]] = [
-    await query<RowDataPacket[]>(
-      `SELECT COALESCE(MAX(position), 0) AS max_pos FROM chapters WHERE campaign_id = ?`,
-      [campaignId]
-    ),
-  ];
+  const [maxRow] = await query<DbRow[]>(
+    `SELECT COALESCE(MAX(position), 0) AS max_pos FROM chapters WHERE campaign_id = ?`,
+    [campaignId]
+  );
   const position = Number(maxRow.max_pos) + 1;
   const res = await execute(
-    `INSERT INTO chapters (campaign_id, title, summary, position, status) VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO chapters (campaign_id, title, summary, position, status) VALUES (?, ?, ?, ?, ?) RETURNING id`,
     [campaignId, input.title, input.summary ?? null, position, input.status]
   );
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM chapters WHERE id = ?`, [res.insertId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM chapters WHERE id = ?`, [res.insertId]);
   return rows[0];
 }
 
@@ -474,7 +455,7 @@ export async function updateChapter(
     );
     if (res.affectedRows === 0) throw Errors.notFound('Chapter not found.');
   }
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT * FROM chapters WHERE id = ? AND campaign_id = ?`,
     [chapterId, campaignId]
   );
@@ -510,7 +491,7 @@ export async function reorderChapters(campaignId: number, userId: number, chapte
 
 export async function listMembers(campaignId: number, userId: number) {
   await requireCampaignMemberOrOwner(campaignId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT cm.id, cm.campaign_id, cm.user_id, cm.role, cm.character_id, cm.status, cm.joined_at,
             u.username, p.display_name, p.avatar_url,
             ch.name AS character_name, ch.class_role AS character_class
@@ -527,7 +508,7 @@ export async function listMembers(campaignId: number, userId: number) {
 export async function removeMember(campaignId: number, targetUserId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
   const res = await execute(
-    `UPDATE campaign_members SET status = 'removed', left_at = UTC_TIMESTAMP()
+    `UPDATE campaign_members SET status = 'removed', left_at = NOW()
      WHERE campaign_id = ? AND user_id = ? AND status = 'active'`,
     [campaignId, targetUserId]
   );
@@ -540,7 +521,7 @@ export async function leaveCampaign(campaignId: number, userId: number) {
     throw Errors.conflict('OWNER_CANNOT_LEAVE', 'Campaign owners cannot leave their own campaign.');
   }
   await execute(
-    `UPDATE campaign_members SET status = 'left', left_at = UTC_TIMESTAMP()
+    `UPDATE campaign_members SET status = 'left', left_at = NOW()
      WHERE campaign_id = ? AND user_id = ? AND status = 'active'`,
     [campaignId, userId]
   );
@@ -576,16 +557,16 @@ export async function updateMember(
 
 export async function getCampaignProgress(campaignId: number, userId: number) {
   await requireCampaignOwner(campaignId, userId);
-  const chapters = await query<RowDataPacket[]>(
+  const chapters = await query<DbRow[]>(
     `SELECT * FROM chapters WHERE campaign_id = ? ORDER BY position ASC`,
     [campaignId]
   );
-  const quests = await query<RowDataPacket[]>(
+  const quests = await query<DbRow[]>(
     `SELECT id, chapter_id, title, status, category, difficulty, published_at, closed_at
      FROM quests WHERE campaign_id = ? ORDER BY created_at ASC`,
     [campaignId]
   );
-  const events = await query<RowDataPacket[]>(
+  const events = await query<DbRow[]>(
     `SELECT id, scene_id, quest_id, session_id, title, description, is_public, occurred_at, created_at
      FROM story_events WHERE campaign_id = ? ORDER BY COALESCE(occurred_at, created_at) ASC`,
     [campaignId]

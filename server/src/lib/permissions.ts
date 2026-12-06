@@ -1,5 +1,4 @@
-import { RowDataPacket } from 'mysql2/promise';
-import { query } from '../config/db';
+import { DbRow, query } from '../config/db';
 import { Errors } from './errors';
 
 export interface CampaignAccess {
@@ -18,7 +17,7 @@ export async function getCampaignAccess(
   campaignId: number,
   userId: number
 ): Promise<CampaignAccess> {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT c.id, c.owner_id, c.visibility, c.status,
             cm.id AS member_id, cm.role AS member_role, cm.character_id
      FROM campaigns c

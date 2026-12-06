@@ -1,5 +1,4 @@
-import { RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { requireCampaignMemberOrOwner, requireCampaignOwner } from '../../lib/permissions';
 import { createNotification } from '../notifications/notifications.service';
@@ -14,20 +13,20 @@ export const ALLOWED_QUEST_TRANSITIONS: Record<string, string[]> = {
   expired: ['available'],
 };
 
-async function hydrateQuests(questRows: RowDataPacket[], memberId: number | null) {
+async function hydrateQuests(questRows: DbRow[], memberId: number | null) {
   if (questRows.length === 0) return [];
   const ids = questRows.map((q) => Number(q.id));
   const placeholders = ids.map(() => '?').join(',');
 
-  const objectives = await query<RowDataPacket[]>(
+  const objectives = await query<DbRow[]>(
     `SELECT * FROM quest_objectives WHERE quest_id IN (${placeholders}) ORDER BY position ASC`,
     ids
   );
-  const rewards = await query<RowDataPacket[]>(
+  const rewards = await query<DbRow[]>(
     `SELECT * FROM quest_rewards WHERE quest_id IN (${placeholders}) ORDER BY id ASC`,
     ids
   );
-  const assignments = await query<RowDataPacket[]>(
+  const assignments = await query<DbRow[]>(
     `SELECT qa.*, cm.user_id, u.username, p.display_name, p.avatar_url
      FROM quest_assignments qa
      JOIN campaign_members cm ON cm.id = qa.member_id
@@ -36,7 +35,7 @@ async function hydrateQuests(questRows: RowDataPacket[], memberId: number | null
      WHERE qa.quest_id IN (${placeholders})`,
     ids
   );
-  const progressRows = await query<RowDataPacket[]>(
+  const progressRows = await query<DbRow[]>(
     `SELECT op.*, qa.quest_id, qa.member_id
      FROM objective_progress op
      JOIN quest_assignments qa ON qa.id = op.assignment_id
@@ -108,12 +107,20 @@ export async function listCampaignQuests(
     params.push(access.memberId ?? 0);
   }
 
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query(
     `SELECT q.*, ch.title AS chapter_title
      FROM quests q
      LEFT JOIN chapters ch ON ch.id = q.chapter_id
      WHERE ${conditions.join(' AND ')}
-     ORDER BY FIELD(q.status, 'active', 'available', 'draft', 'completed', 'failed', 'expired'), q.updated_at DESC`,
+     ORDER BY CASE q.status
+       WHEN 'active' THEN 1
+       WHEN 'available' THEN 2
+       WHEN 'draft' THEN 3
+       WHEN 'completed' THEN 4
+       WHEN 'failed' THEN 5
+       WHEN 'expired' THEN 6
+       ELSE 7
+     END, q.updated_at DESC`,
     params
   );
 
@@ -121,7 +128,7 @@ export async function listCampaignQuests(
 }
 
 export async function getQuestDetail(questId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT q.*, ch.title AS chapter_title FROM quests q
      LEFT JOIN chapters ch ON ch.id = q.chapter_id
      WHERE q.id = ?`,
@@ -137,7 +144,7 @@ export async function getQuestDetail(questId: number, userId: number) {
       throw Errors.notFound('Quest not found.');
     }
     if (quest.availability === 'assigned_only') {
-      const assigned = await query<RowDataPacket[]>(
+      const assigned = await query<DbRow[]>(
         `SELECT 1 FROM quest_assignments WHERE quest_id = ? AND member_id = ? LIMIT 1`,
         [questId, access.memberId ?? 0]
       );
@@ -167,7 +174,7 @@ export async function createQuest(
   await requireCampaignOwner(campaignId, userId);
   const res = await execute(
     `INSERT INTO quests (campaign_id, chapter_id, title, description, story_background, category, difficulty, requirements, deadline_at, availability, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft') RETURNING id`,
     [
       campaignId,
       input.chapterId ?? null,
@@ -191,7 +198,7 @@ export async function createQuest(
 }
 
 async function requireQuestOwner(questId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM quests WHERE id = ?`, [questId]);
+  const rows = await query<DbRow[]>(`SELECT * FROM quests WHERE id = ?`, [questId]);
   if (rows.length === 0) throw Errors.notFound('Quest not found.');
   await requireCampaignOwner(Number(rows[0].campaign_id), userId);
   return rows[0];
@@ -254,8 +261,8 @@ export async function publishQuest(
     await conn.execute(
       `UPDATE quests
        SET status = ?,
-           availability = IF(availability = 'hidden', 'board', availability),
-           published_at = COALESCE(published_at, UTC_TIMESTAMP())
+           availability = CASE WHEN availability = 'hidden' THEN 'board' ELSE availability END,
+           published_at = COALESCE(published_at, NOW())
        WHERE id = ?`,
       [initialStatus, questId]
     );
@@ -264,7 +271,7 @@ export async function publishQuest(
       [questId, quest.status, initialStatus, userId]
     );
 
-    const [assignees] = await conn.execute<RowDataPacket[]>(
+    const assignees = await conn.query(
       `SELECT cm.user_id FROM quest_assignments qa
        JOIN campaign_members cm ON cm.id = qa.member_id
        WHERE qa.quest_id = ?`,
@@ -304,7 +311,7 @@ export async function changeQuestStatus(
   await withTransaction(async (conn) => {
     const isClosed = newStatus === 'completed' || newStatus === 'failed';
     await conn.execute(
-      `UPDATE quests SET status = ?, closed_at = ${isClosed ? 'UTC_TIMESTAMP()' : 'NULL'} WHERE id = ?`,
+      `UPDATE quests SET status = ?, closed_at = ${isClosed ? 'NOW()' : 'NULL'} WHERE id = ?`,
       [newStatus, questId]
     );
     await conn.execute(
@@ -317,13 +324,13 @@ export async function changeQuestStatus(
         `UPDATE quest_assignments SET status = 'completed' WHERE quest_id = ?`,
         [questId]
       );
-      const [xpRewards] = await conn.execute<RowDataPacket[]>(
+      const xpRewards = await conn.query(
         `SELECT COALESCE(SUM(amount), 0) AS total_xp FROM quest_rewards WHERE quest_id = ? AND type = 'xp'`,
         [questId]
       );
       const xpAmount = Number(xpRewards[0].total_xp || 0);
       if (xpAmount > 0) {
-        const [chars] = await conn.execute<RowDataPacket[]>(
+        const chars = await conn.query(
           `SELECT ch.id, ch.experience
            FROM quest_assignments qa
            JOIN campaign_members cm ON cm.id = qa.member_id
@@ -362,7 +369,7 @@ export async function replaceObjectives(
     for (let i = 0; i < objectives.length; i++) {
       await conn.execute(
         `INSERT INTO quest_objectives (quest_id, description, position, is_optional) VALUES (?, ?, ?, ?)`,
-        [questId, objectives[i].description, i + 1, objectives[i].isOptional ? 1 : 0]
+        [questId, objectives[i].description, i + 1, Boolean(objectives[i].isOptional)]
       );
     }
   });
@@ -397,7 +404,7 @@ export async function assignQuest(
   await withTransaction(async (conn) => {
     let targetMemberIds: number[] = [];
     if (input.scope === 'party') {
-      const [members] = await conn.execute<RowDataPacket[]>(
+      const members = await conn.query(
         `SELECT id FROM campaign_members WHERE campaign_id = ? AND status = 'active'`,
         [quest.campaign_id]
       );
@@ -409,7 +416,7 @@ export async function assignQuest(
     await conn.execute(`DELETE FROM quest_assignments WHERE quest_id = ?`, [questId]);
     for (const memberId of targetMemberIds) {
       await conn.execute(
-        `INSERT IGNORE INTO quest_assignments (quest_id, member_id, status) VALUES (?, ?, 'assigned')`,
+        `INSERT INTO quest_assignments (quest_id, member_id, status) VALUES (?, ?, 'assigned') ON CONFLICT (quest_id, member_id) DO NOTHING`,
         [questId, memberId]
       );
     }
@@ -427,18 +434,19 @@ export async function markObjectiveProgress(
   await requireQuestOwner(questId, userId);
 
   const assignments = input.memberId
-    ? await query<RowDataPacket[]>(
+    ? await query<DbRow[]>(
         `SELECT id FROM quest_assignments WHERE quest_id = ? AND member_id = ?`,
         [questId, input.memberId]
       )
-    : await query<RowDataPacket[]>(`SELECT id FROM quest_assignments WHERE quest_id = ?`, [questId]);
+    : await query<DbRow[]>(`SELECT id FROM quest_assignments WHERE quest_id = ?`, [questId]);
 
   for (const a of assignments) {
     if (input.completed) {
       await execute(
         `INSERT INTO objective_progress (objective_id, assignment_id, completed_at, marked_by)
-         VALUES (?, ?, UTC_TIMESTAMP(), ?)
-         ON DUPLICATE KEY UPDATE completed_at = UTC_TIMESTAMP(), marked_by = VALUES(marked_by)`,
+         VALUES (?, ?, NOW(), ?)
+         ON CONFLICT (objective_id, assignment_id)
+         DO UPDATE SET completed_at = NOW(), marked_by = EXCLUDED.marked_by`,
         [objectiveId, a.id, userId]
       );
     } else {
@@ -454,7 +462,7 @@ export async function markObjectiveProgress(
 
 export async function getQuestHistory(questId: number, userId: number) {
   await requireQuestOwner(questId, userId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT h.*, p.display_name AS changed_by_name
      FROM quest_status_history h
      LEFT JOIN profiles p ON p.user_id = h.changed_by
@@ -466,7 +474,7 @@ export async function getQuestHistory(questId: number, userId: number) {
 
 export async function listQuestRecords(campaignId: number, userId: number) {
   await requireCampaignMemberOrOwner(campaignId, userId);
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT * FROM quests WHERE campaign_id = ? AND status IN ('completed', 'failed', 'expired') ORDER BY closed_at DESC`,
     [campaignId]
   );

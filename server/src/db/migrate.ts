@@ -1,51 +1,19 @@
 import fs from 'fs';
 import path from 'path';
-import mysql from 'mysql2/promise';
-import { env } from '../config/env';
+import { getPool, closeDb } from '../config/db';
 
-export async function runMigrations(): Promise<string[]> {
-  const adminConn = await mysql.createConnection({
-    host: env.db.host,
-    port: env.db.port,
-    user: env.db.user,
-    password: env.db.password,
-    multipleStatements: true,
-    ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
-  });
+export async function runMigrations(): Promise<void> {
+  const pool = getPool();
+  const client = await pool.connect();
 
   try {
-    await adminConn.query(
-      `CREATE DATABASE IF NOT EXISTS \`${env.db.database.replace(/`/g, '')}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;`
-    );
-  } finally {
-    await adminConn.end();
-  }
-
-  const conn = await mysql.createConnection({
-    host: env.db.host,
-    port: env.db.port,
-    user: env.db.user,
-    password: env.db.password,
-    database: env.db.database,
-    multipleStatements: true,
-    ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined,
-  });
-
-  const applied: string[] = [];
-
-  try {
-    await conn.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
-        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         filename VARCHAR(255) NOT NULL UNIQUE,
-        applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
     `);
-
-    const [existingRows] = await conn.query<mysql.RowDataPacket[]>(
-      'SELECT filename FROM schema_migrations'
-    );
-    const existingSet = new Set(existingRows.map((r) => String(r.filename)));
 
     const migrationsDir = path.resolve(__dirname, 'migrations');
     const files = fs
@@ -53,34 +21,43 @@ export async function runMigrations(): Promise<string[]> {
       .filter((f) => f.endsWith('.sql'))
       .sort();
 
+    const existingRes = await client.query<{ filename: string }>(
+      'SELECT filename FROM schema_migrations'
+    );
+    const applied = new Set(existingRes.rows.map((r) => r.filename));
+
     for (const file of files) {
-      if (existingSet.has(file)) {
+      if (applied.has(file)) {
         continue;
       }
+
       const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-      await conn.query(sql);
-      await conn.execute('INSERT INTO schema_migrations (filename) VALUES (?)', [file]);
-      applied.push(file);
+      console.log(`[migrate] applying ${file}...`);
+
+      await client.query('BEGIN');
+      try {
+        await client.query(sql);
+        await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
+        await client.query('COMMIT');
+        console.log(`[migrate] applied ${file}`);
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
     }
 
-    return applied;
+    console.log('[migrate] all migrations up to date');
   } finally {
-    await conn.end();
+    client.release();
   }
 }
 
 if (require.main === module) {
   runMigrations()
-    .then((applied) => {
-      console.log(
-        applied.length > 0
-          ? `Applied migrations: ${applied.join(', ')}`
-          : 'All migrations already applied.'
-      );
-      process.exit(0);
-    })
-    .catch((err) => {
-      console.error('Migration failed:', err);
+    .then(() => closeDb())
+    .catch(async (err) => {
+      console.error('[migrate] failed:', err);
+      await closeDb().catch(() => undefined);
       process.exit(1);
     });
 }

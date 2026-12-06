@@ -5,7 +5,7 @@ import { created, ok } from '../../lib/response';
 import { Errors } from '../../lib/errors';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
-import { imageUpload } from '../uploads/upload.middleware';
+import { imageUpload, persistUploadedImage } from '../uploads/upload.middleware';
 import {
   createEvent,
   createGmNote,
@@ -106,7 +106,8 @@ storyRouter.post(
   asyncHandler(async (req, res) => {
     if (!req.file) throw Errors.validation('Image file is required.');
     const id = parseIdParam(req.params.id);
-    ok(res, await updateSceneImage(id, req.user!.id, `/uploads/${req.file.filename}`));
+    const imageUrl = await persistUploadedImage(req.file, `scenes/${id}`);
+    ok(res, await updateSceneImage(id, req.user!.id, imageUrl));
   })
 );
 

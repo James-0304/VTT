@@ -7,12 +7,18 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT || 3000),
   db: {
+    connectionString: process.env.DATABASE_URL || '',
     host: process.env.DB_HOST || '127.0.0.1',
-    port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || 'root',
+    port: Number(process.env.DB_PORT || 5432),
+    user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || '',
-    database: process.env.DB_NAME || 'questboard',
+    database: process.env.DB_NAME || 'postgres',
     ssl: process.env.DB_SSL === 'true',
+  },
+  supabase: {
+    url: (process.env.SUPABASE_URL || '').replace(/\/+$/, ''),
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+    storageBucket: process.env.SUPABASE_STORAGE_BUCKET || 'questboard-uploads',
   },
   jwt: {
     accessSecret: process.env.JWT_ACCESS_SECRET || 'questboard-dev-access-secret-change-me',

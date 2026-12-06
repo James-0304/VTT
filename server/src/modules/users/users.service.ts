@@ -1,17 +1,16 @@
-import { RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 
 export async function listSystems() {
-  return query<RowDataPacket[]>('SELECT id, name, slug FROM rpg_systems ORDER BY id ASC');
+  return query<DbRow[]>('SELECT id, name, slug FROM rpg_systems ORDER BY id ASC');
 }
 
 export async function listGenres() {
-  return query<RowDataPacket[]>('SELECT id, name, slug FROM genres ORDER BY id ASC');
+  return query<DbRow[]>('SELECT id, name, slug FROM genres ORDER BY id ASC');
 }
 
 export async function getMe(userId: number) {
-  const users = await query<RowDataPacket[]>(
+  const users = await query<DbRow[]>(
     `SELECT u.id, u.email, u.username, u.platform_role, u.status, u.time_zone, u.created_at,
             p.display_name, p.avatar_url, p.bio, p.experience, p.playstyle,
             p.gm_experience_notes, p.visibility, p.notify_email, p.notify_in_app
@@ -25,7 +24,7 @@ export async function getMe(userId: number) {
     throw Errors.notFound('User not found.');
   }
 
-  const systems = await query<RowDataPacket[]>(
+  const systems = await query<DbRow[]>(
     `SELECT s.id, s.name, s.slug
      FROM user_systems us
      JOIN rpg_systems s ON s.id = us.system_id
@@ -33,7 +32,7 @@ export async function getMe(userId: number) {
     [userId]
   );
 
-  const genres = await query<RowDataPacket[]>(
+  const genres = await query<DbRow[]>(
     `SELECT g.id, g.name, g.slug
      FROM user_genres ug
      JOIN genres g ON g.id = ug.genre_id
@@ -41,7 +40,7 @@ export async function getMe(userId: number) {
     [userId]
   );
 
-  const availability = await query<RowDataPacket[]>(
+  const availability = await query<DbRow[]>(
     `SELECT id, weekday, start_time, end_time
      FROM user_availability
      WHERE user_id = ?
@@ -87,11 +86,11 @@ export async function updateAccount(
       const params: any[] = [];
       if (input.notifyEmail !== undefined) {
         sets.push('notify_email = ?');
-        params.push(input.notifyEmail ? 1 : 0);
+        params.push(Boolean(input.notifyEmail));
       }
       if (input.notifyInApp !== undefined) {
         sets.push('notify_in_app = ?');
-        params.push(input.notifyInApp ? 1 : 0);
+        params.push(Boolean(input.notifyInApp));
       }
       params.push(userId);
       await conn.execute(`UPDATE profiles SET ${sets.join(', ')} WHERE user_id = ?`, params);
@@ -159,18 +158,18 @@ export async function replacePreferences(
   await withTransaction(async (conn) => {
     await conn.execute(`DELETE FROM user_systems WHERE user_id = ?`, [userId]);
     for (const sid of input.systemIds) {
-      await conn.execute(`INSERT IGNORE INTO user_systems (user_id, system_id) VALUES (?, ?)`, [
-        userId,
-        sid,
-      ]);
+      await conn.execute(
+        `INSERT INTO user_systems (user_id, system_id) VALUES (?, ?) ON CONFLICT (user_id, system_id) DO NOTHING`,
+        [userId, sid]
+      );
     }
 
     await conn.execute(`DELETE FROM user_genres WHERE user_id = ?`, [userId]);
     for (const gid of input.genreIds) {
-      await conn.execute(`INSERT IGNORE INTO user_genres (user_id, genre_id) VALUES (?, ?)`, [
-        userId,
-        gid,
-      ]);
+      await conn.execute(
+        `INSERT INTO user_genres (user_id, genre_id) VALUES (?, ?) ON CONFLICT (user_id, genre_id) DO NOTHING`,
+        [userId, gid]
+      );
     }
 
     await conn.execute(`DELETE FROM user_availability WHERE user_id = ?`, [userId]);
@@ -195,21 +194,21 @@ export async function deleteAccount(userId: number) {
     await conn.execute(
       `UPDATE users
        SET status = 'deleted',
-           deleted_at = UTC_TIMESTAMP(),
+           deleted_at = NOW(),
            email = CONCAT('deleted_', id, '_', email),
            username = CONCAT('deleted_', id)
        WHERE id = ?`,
       [userId]
     );
     await conn.execute(
-      `UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL`,
+      `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`,
       [userId]
     );
   });
 }
 
 export async function getPublicProfile(targetUserId: number, viewerId: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT u.id, u.username, u.time_zone, u.created_at,
             p.display_name, p.avatar_url, p.bio, p.experience, p.playstyle,
             p.gm_experience_notes, p.visibility
@@ -229,7 +228,7 @@ export async function getPublicProfile(targetUserId: number, viewerId: number) {
   }
 
   if (profile.visibility === 'members' && targetUserId !== viewerId) {
-    const shared = await query<RowDataPacket[]>(
+    const shared = await query<DbRow[]>(
       `SELECT 1 FROM campaign_members m1
        JOIN campaign_members m2 ON m1.campaign_id = m2.campaign_id
        WHERE m1.user_id = ? AND m2.user_id = ? AND m1.status = 'active' AND m2.status = 'active'
@@ -241,7 +240,7 @@ export async function getPublicProfile(targetUserId: number, viewerId: number) {
     }
   }
 
-  const campaignsHosted = await query<RowDataPacket[]>(
+  const campaignsHosted = await query<DbRow[]>(
     `SELECT c.id, c.title, c.status, s.name AS system_name, g.name AS genre_name
      FROM campaigns c
      JOIN rpg_systems s ON s.id = c.system_id

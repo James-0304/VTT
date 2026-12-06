@@ -1,9 +1,8 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { env } from '../../config/env';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { sendMail } from '../../lib/mailer';
 
@@ -52,7 +51,7 @@ export async function registerUser(input: {
   timeZone?: string;
 }) {
   const emailLower = input.email.toLowerCase();
-  const existing = await query<RowDataPacket[]>(
+  const existing = await query<DbRow[]>(
     `SELECT id, email, username FROM users WHERE email = ? OR username = ?`,
     [emailLower, input.username]
   );
@@ -75,8 +74,8 @@ export async function registerUser(input: {
   const timeZone = input.timeZone || 'UTC';
 
   const userId = await withTransaction(async (conn) => {
-    const [res] = await conn.execute<ResultSetHeader>(
-      `INSERT INTO users (email, username, password_hash, time_zone) VALUES (?, ?, ?, ?)`,
+    const res = await conn.execute(
+      `INSERT INTO users (email, username, password_hash, time_zone) VALUES (?, ?, ?, ?) RETURNING id`,
       [emailLower, input.username, passwordHash, timeZone]
     );
     const id = res.insertId;
@@ -114,7 +113,7 @@ export async function registerUser(input: {
 
 export async function loginUser(identifier: string, password: string) {
   const normalized = identifier.trim();
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT u.id, u.email, u.username, u.password_hash, u.platform_role, u.status, u.time_zone,
             p.display_name, p.avatar_url
      FROM users u
@@ -166,7 +165,7 @@ export async function loginUser(identifier: string, password: string) {
 
 export async function rotateRefreshToken(rawToken: string) {
   const hash = sha256(rawToken);
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT rt.id, rt.user_id, rt.expires_at, rt.revoked_at,
             u.email, u.username, u.platform_role, u.status, u.time_zone
      FROM refresh_tokens rt
@@ -188,7 +187,7 @@ export async function rotateRefreshToken(rawToken: string) {
     throw Errors.forbidden('ACCOUNT_INACTIVE', 'Account is not active.');
   }
 
-  await execute(`UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ?`, [
+  await execute(`UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?`, [
     row.id,
   ]);
 
@@ -209,19 +208,19 @@ export async function rotateRefreshToken(rawToken: string) {
 export async function revokeRefreshToken(rawToken?: string, userId?: number): Promise<void> {
   if (rawToken) {
     await execute(
-      `UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE token_hash = ? AND revoked_at IS NULL`,
+      `UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL`,
       [sha256(rawToken)]
     );
   } else if (userId) {
     await execute(
-      `UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL`,
+      `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`,
       [userId]
     );
   }
 }
 
 export async function requestPasswordReset(email: string): Promise<void> {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT id, email FROM users WHERE email = ? AND deleted_at IS NULL AND status = 'active' LIMIT 1`,
     [email.toLowerCase()]
   );
@@ -248,7 +247,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
 
 export async function resetPassword(rawToken: string, newPassword: string): Promise<void> {
   const hash = sha256(rawToken);
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT id, user_id, expires_at, used_at FROM password_resets WHERE token_hash = ? LIMIT 1`,
     [hash]
   );
@@ -273,11 +272,11 @@ export async function resetPassword(rawToken: string, newPassword: string): Prom
       passwordHash,
       row.user_id,
     ]);
-    await conn.execute(`UPDATE password_resets SET used_at = UTC_TIMESTAMP() WHERE id = ?`, [
+    await conn.execute(`UPDATE password_resets SET used_at = NOW() WHERE id = ?`, [
       row.id,
     ]);
     await conn.execute(
-      `UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL`,
+      `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`,
       [row.user_id]
     );
   });

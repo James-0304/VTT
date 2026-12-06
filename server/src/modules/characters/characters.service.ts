@@ -1,5 +1,4 @@
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { execute, query, withTransaction } from '../../config/db';
+import { DbRow, execute, query, withTransaction } from '../../config/db';
 import { Errors } from '../../lib/errors';
 import { requireCampaignOwner } from '../../lib/permissions';
 import { createNotification } from '../notifications/notifications.service';
@@ -16,7 +15,7 @@ export function calculateLevelFromXp(xp: number): number {
 }
 
 export async function listMyCharacters(userId: number) {
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT ch.*, s.name AS system_name, s.slug AS system_slug
      FROM characters ch
      JOIN rpg_systems s ON s.id = ch.system_id
@@ -30,7 +29,7 @@ export async function getCharacterDetail(
   characterId: number,
   viewerId: number
 ): Promise<Record<string, any>> {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT ch.*, s.name AS system_name, s.slug AS system_slug,
             u.username AS owner_username, p.display_name AS owner_display_name
      FROM characters ch
@@ -47,7 +46,7 @@ export async function getCharacterDetail(
 
   if (!isOwner) {
     // Allow campaign GM or fellow active member in a campaign using this character
-    const gmCheck = await query<RowDataPacket[]>(
+    const gmCheck = await query<DbRow[]>(
       `SELECT 1
        FROM campaign_members cm
        JOIN campaigns c ON c.id = cm.campaign_id
@@ -64,19 +63,19 @@ export async function getCharacterDetail(
     }
   }
 
-  const attributes = await query<RowDataPacket[]>(
+  const attributes = await query<DbRow[]>(
     `SELECT id, attr_key, attr_value FROM character_attributes WHERE character_id = ? ORDER BY id ASC`,
     [characterId]
   );
-  const skills = await query<RowDataPacket[]>(
+  const skills = await query<DbRow[]>(
     `SELECT id, name, kind, rank_value, description FROM character_skills WHERE character_id = ? ORDER BY id ASC`,
     [characterId]
   );
-  const items = await query<RowDataPacket[]>(
+  const items = await query<DbRow[]>(
     `SELECT id, name, quantity, description FROM character_items WHERE character_id = ? ORDER BY id ASC`,
     [characterId]
   );
-  const reviews = await query<RowDataPacket[]>(
+  const reviews = await query<DbRow[]>(
     `SELECT cr.*, c.title AS campaign_title, p.display_name AS reviewer_name
      FROM character_reviews cr
      JOIN campaigns c ON c.id = cr.campaign_id
@@ -110,7 +109,7 @@ export async function createCharacter(
 ) {
   const res = await execute(
     `INSERT INTO characters (user_id, system_id, name, class_role, background, level, experience, is_template)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [
       userId,
       input.systemId,
@@ -119,14 +118,14 @@ export async function createCharacter(
       input.background ?? null,
       input.level ?? 1,
       input.experience ?? 0,
-      input.isTemplate ? 1 : 0,
+      Boolean(input.isTemplate),
     ]
   );
   return getCharacterDetail(res.insertId, userId);
 }
 
 async function assertCharacterOwner(characterId: number, userId: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT id, user_id FROM characters WHERE id = ? AND deleted_at IS NULL`,
     [characterId]
   );
@@ -156,7 +155,7 @@ export async function updateCharacter(
   for (const [k, col] of Object.entries(map)) {
     if (input[k] !== undefined) {
       sets.push(`${col} = ?`);
-      params.push(k === 'isTemplate' ? (input[k] ? 1 : 0) : input[k]);
+      params.push(k === 'isTemplate' ? Boolean(input[k]) : input[k]);
     }
   }
   if (sets.length > 0) {
@@ -168,7 +167,7 @@ export async function updateCharacter(
 
 export async function deleteCharacter(characterId: number, userId: number) {
   await assertCharacterOwner(characterId, userId);
-  await execute(`UPDATE characters SET deleted_at = UTC_TIMESTAMP() WHERE id = ?`, [characterId]);
+  await execute(`UPDATE characters SET deleted_at = NOW() WHERE id = ?`, [characterId]);
 }
 
 export async function updateCharacterPortrait(
@@ -188,9 +187,9 @@ export async function duplicateCharacter(characterId: number, userId: number) {
   }
 
   const newId = await withTransaction(async (conn) => {
-    const [res] = await conn.execute<ResultSetHeader>(
+    const res = await conn.execute(
       `INSERT INTO characters (user_id, system_id, name, portrait_url, class_role, background, level, experience, is_template)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, FALSE) RETURNING id`,
       [
         userId,
         source.system_id,
@@ -287,7 +286,7 @@ export async function replaceItems(
 }
 
 export async function awardCharacterXp(characterId: number, gmUserId: number, amount: number) {
-  const rows = await query<RowDataPacket[]>(
+  const rows = await query<DbRow[]>(
     `SELECT ch.id, ch.user_id, ch.experience
      FROM characters ch
      WHERE ch.id = ? AND ch.deleted_at IS NULL`,
@@ -298,7 +297,7 @@ export async function awardCharacterXp(characterId: number, gmUserId: number, am
   // Verify caller owns a campaign where this character is active (or owns the character)
   const charRow = rows[0];
   if (Number(charRow.user_id) !== gmUserId) {
-    const gmCheck = await query<RowDataPacket[]>(
+    const gmCheck = await query<DbRow[]>(
       `SELECT 1 FROM campaign_members cm
        JOIN campaigns c ON c.id = cm.campaign_id
        WHERE cm.character_id = ? AND cm.status = 'active' AND c.owner_id = ? AND c.deleted_at IS NULL
@@ -322,7 +321,7 @@ export async function awardCharacterXp(characterId: number, gmUserId: number, am
 
 export async function listCampaignCharacters(campaignId: number, gmUserId: number) {
   await requireCampaignOwner(campaignId, gmUserId);
-  return query<RowDataPacket[]>(
+  return query<DbRow[]>(
     `SELECT cm.id AS member_id, cm.user_id, cm.role,
             u.username, p.display_name AS player_name,
             ch.id AS character_id, ch.name, ch.class_role, ch.level, ch.experience, ch.portrait_url,
@@ -352,7 +351,7 @@ export async function reviewCharacter(
   }
 ) {
   await requireCampaignOwner(campaignId, gmUserId);
-  const chars = await query<RowDataPacket[]>(
+  const chars = await query<DbRow[]>(
     `SELECT ch.id, ch.user_id, ch.name FROM characters ch WHERE ch.id = ? AND ch.deleted_at IS NULL`,
     [characterId]
   );
@@ -360,7 +359,7 @@ export async function reviewCharacter(
 
   const res = await execute(
     `INSERT INTO character_reviews (campaign_id, character_id, reviewer_id, status, comment, restrictions, reviewed_at)
-     VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+     VALUES (?, ?, ?, ?, ?, ?, NOW()) RETURNING id`,
     [
       campaignId,
       characterId,
@@ -381,7 +380,7 @@ export async function reviewCharacter(
     linkPath: `/characters/${characterId}`,
   });
 
-  const rows = await query<RowDataPacket[]>(`SELECT * FROM character_reviews WHERE id = ?`, [
+  const rows = await query<DbRow[]>(`SELECT * FROM character_reviews WHERE id = ?`, [
     res.insertId,
   ]);
   return rows[0];

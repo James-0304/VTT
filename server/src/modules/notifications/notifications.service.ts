@@ -1,7 +1,5 @@
 import { Server as SocketIOServer } from 'socket.io';
-import { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { execute, query } from '../../config/db';
-import { PoolConnection } from 'mysql2/promise';
+import { DbClient, DbRow, execute, query } from '../../config/db';
 
 let ioRef: SocketIOServer | null = null;
 
@@ -19,10 +17,10 @@ export interface CreateNotificationInput {
 
 export async function createNotification(
   input: CreateNotificationInput,
-  conn?: PoolConnection
+  conn?: DbClient
 ): Promise<number> {
   const sql = `INSERT INTO notifications (user_id, type, title, body, link_path)
-               VALUES (?, ?, ?, ?, ?)`;
+               VALUES (?, ?, ?, ?, ?) RETURNING id`;
   const params = [
     input.userId,
     input.type,
@@ -31,14 +29,9 @@ export async function createNotification(
     input.linkPath ?? null,
   ];
 
-  let id: number;
-  if (conn) {
-    const [res] = await conn.execute<ResultSetHeader>(sql, params);
-    id = res.insertId;
-  } else {
-    const res = await execute(sql, params);
-    id = res.insertId;
-  }
+  const runner = conn ?? { execute };
+  const res = await runner.execute(sql, params);
+  const id = res.insertId;
 
   if (ioRef) {
     ioRef.to(`user:${input.userId}`).emit('notification:new', {
@@ -59,9 +52,9 @@ export async function listUserNotifications(
   unreadOnly: boolean,
   limit = 50,
   offset = 0
-): Promise<{ items: RowDataPacket[]; total: number; unreadCount: number }> {
+): Promise<{ items: DbRow[]; total: number; unreadCount: number }> {
   const where = unreadOnly ? 'WHERE user_id = ? AND read_at IS NULL' : 'WHERE user_id = ?';
-  const items = await query<RowDataPacket[]>(
+  const items = await query<DbRow[]>(
     `SELECT id, user_id, type, title, body, link_path, read_at, created_at
      FROM notifications
      ${where}
@@ -70,19 +63,15 @@ export async function listUserNotifications(
     [userId, limit, offset]
   );
 
-  const [[countRow]] = [
-    await query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS total FROM notifications ${where}`,
-      [userId]
-    ),
-  ];
+  const [countRow] = await query<DbRow[]>(
+    `SELECT COUNT(*) AS total FROM notifications ${where}`,
+    [userId]
+  );
 
-  const [[unreadRow]] = [
-    await query<RowDataPacket[]>(
-      `SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND read_at IS NULL`,
-      [userId]
-    ),
-  ];
+  const [unreadRow] = await query<DbRow[]>(
+    `SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND read_at IS NULL`,
+    [userId]
+  );
 
   return {
     items,
@@ -93,7 +82,7 @@ export async function listUserNotifications(
 
 export async function markNotificationRead(userId: number, id: number): Promise<boolean> {
   const res = await execute(
-    `UPDATE notifications SET read_at = COALESCE(read_at, UTC_TIMESTAMP()) WHERE id = ? AND user_id = ?`,
+    `UPDATE notifications SET read_at = COALESCE(read_at, NOW()) WHERE id = ? AND user_id = ?`,
     [id, userId]
   );
   return res.affectedRows > 0;
@@ -101,7 +90,7 @@ export async function markNotificationRead(userId: number, id: number): Promise<
 
 export async function markAllNotificationsRead(userId: number): Promise<number> {
   const res = await execute(
-    `UPDATE notifications SET read_at = UTC_TIMESTAMP() WHERE user_id = ? AND read_at IS NULL`,
+    `UPDATE notifications SET read_at = NOW() WHERE user_id = ? AND read_at IS NULL`,
     [userId]
   );
   return res.affectedRows;

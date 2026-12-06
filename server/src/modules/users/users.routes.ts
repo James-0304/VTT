@@ -5,7 +5,7 @@ import { ok } from '../../lib/response';
 import { Errors } from '../../lib/errors';
 import { requireAuth } from '../../middleware/auth';
 import { parseIdParam, validateBody } from '../../middleware/validate';
-import { imageUpload } from '../uploads/upload.middleware';
+import { imageUpload, persistUploadedImage } from '../uploads/upload.middleware';
 import {
   deleteAccount,
   getMe,
@@ -108,7 +108,7 @@ usersRouter.post(
     if (!req.file) {
       throw Errors.validation('Image file is required.', { file: 'Select an image file.' });
     }
-    const url = `/uploads/${req.file.filename}`;
+    const url = await persistUploadedImage(req.file, `avatars/${req.user!.id}`);
     ok(res, await updateAvatar(req.user!.id, url));
   })
 );
