@@ -277,9 +277,13 @@ export async function getSessionDetail(
   userId: number
 ): Promise<Record<string, any>> {
   const rows = await query<DbRow[]>(
-    `SELECT s.*, c.title AS campaign_title, c.owner_id, gr.name AS room_name, gr.active_scene_id, gr.chat_locked
+    `SELECT s.*, c.title AS campaign_title, c.owner_id,
+            p_owner.display_name AS owner_display_name, u_owner.username AS owner_username,
+            gr.name AS room_name, gr.active_scene_id, gr.chat_locked
      FROM sessions s
      JOIN campaigns c ON c.id = s.campaign_id
+     JOIN users u_owner ON u_owner.id = c.owner_id
+     LEFT JOIN profiles p_owner ON p_owner.user_id = u_owner.id
      LEFT JOIN game_rooms gr ON gr.id = s.room_id
      WHERE s.id = ? AND c.deleted_at IS NULL`,
     [sessionId]

@@ -144,7 +144,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
       }));
     };
 
-    const leaveCurrentRoom = () => {
+    const leaveCurrentRoom = (immediate = false) => {
       const sid = state.sessionId;
       if (!sid) return;
       socket.leave(`session:${sid}`);
@@ -154,19 +154,33 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
       if (entry) {
         entry.socketCount = Math.max(0, entry.socketCount - 1);
         if (entry.socketCount === 0) {
-          const timer = setTimeout(() => {
-            const curMap = sessionPresence.get(sid);
-            const cur = curMap?.get(state.user.id);
-            if (cur && cur.socketCount === 0) {
-              curMap?.delete(state.user.id);
-              io.to(`session:${sid}`).emit('presence:update', {
-                userId: state.user.id,
-                status: 'offline',
-              });
-            }
+          const pendingTimer = disconnectTimers.get(key);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
             disconnectTimers.delete(key);
-          }, 15000);
-          disconnectTimers.set(key, timer);
+          }
+
+          if (immediate) {
+            map?.delete(state.user.id);
+            io.to(`session:${sid}`).emit('presence:update', {
+              userId: state.user.id,
+              status: 'offline',
+            });
+          } else {
+            const timer = setTimeout(() => {
+              const curMap = sessionPresence.get(sid);
+              const cur = curMap?.get(state.user.id);
+              if (cur && cur.socketCount === 0) {
+                curMap?.delete(state.user.id);
+                io.to(`session:${sid}`).emit('presence:update', {
+                  userId: state.user.id,
+                  status: 'offline',
+                });
+              }
+              disconnectTimers.delete(key);
+            }, 15000);
+            disconnectTimers.set(key, timer);
+          }
         }
       }
       state.sessionId = undefined;
@@ -362,7 +376,7 @@ export function attachSocketGateway(httpServer: HttpServer): SocketIOServer {
     });
 
     socket.on('room:leave', (_raw, ack) => {
-      leaveCurrentRoom();
+      leaveCurrentRoom(true);
       ackOk(ack, { left: true });
     });
 

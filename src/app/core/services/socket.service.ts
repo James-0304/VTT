@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, effect, inject, signal } from '@angular/core';
 import { io, Socket } from 'socket.io-client';
 import { environment } from '../../../environments/environment';
 import { AuthService } from './auth.service';
@@ -42,6 +42,7 @@ export class SocketService {
   private readonly toast = inject(ToastService);
 
   private socket: Socket | null = null;
+  private connectedToken: string | null = null;
   private activeSessionId: number | null = null;
 
   readonly connected = signal(false);
@@ -55,11 +56,32 @@ export class SocketService {
   readonly chatLocked = signal(false);
   readonly kickedSessionId = signal<number | null>(null);
 
+  constructor() {
+    effect(() => {
+      const token = this.auth.accessToken();
+      if (!token && this.socket) {
+        this.disconnect();
+      } else if (token && this.socket && this.connectedToken !== token) {
+        const sid = this.activeSessionId;
+        this.disconnect();
+        this.connect();
+        if (sid) {
+          void this.joinRoom(sid).catch(() => undefined);
+        }
+      }
+    });
+  }
+
   connect(): void {
     const token = this.auth.accessToken();
-    if (!token || this.socket) return;
+    if (!token) return;
+    if (this.socket && this.connectedToken === token) return;
+    if (this.socket) {
+      this.disconnect();
+    }
 
     const url = environment.socketUrl || window.location.origin;
+    this.connectedToken = token;
     this.socket = io(url, {
       auth: { token },
       transports: ['websocket', 'polling'],
@@ -171,8 +193,19 @@ export class SocketService {
     if (this.socket) {
       this.socket.disconnect();
       this.socket = null;
-      this.connected.set(false);
     }
+    this.connectedToken = null;
+    this.activeSessionId = null;
+    this.connected.set(false);
+    this.roomState.set(null);
+    this.activeScene.set(null);
+    this.sessionStatus.set('scheduled');
+    this.participants.set([]);
+    this.chatMessages.set([]);
+    this.diceRolls.set([]);
+    this.liveNotifications.set([]);
+    this.chatLocked.set(false);
+    this.kickedSessionId.set(null);
   }
 
   private emitWithAck<T>(event: string, payload: unknown): Promise<T> {

@@ -595,9 +595,18 @@ export class GameRoomPage implements OnInit, OnDestroy {
         map.set(Number(m.user_id), { userId: Number(m.user_id), displayName: m.display_name || m.username });
       }
     }
-    const ownerId = (this.sessionDetail() as unknown as { owner_id?: number })?.owner_id;
+    const owner = this.sessionDetail() as unknown as {
+      owner_id?: number;
+      owner_display_name?: string;
+      owner_username?: string;
+    } | null;
+    const ownerId = owner?.owner_id;
     if (ownerId && Number(ownerId) !== uid && !map.has(Number(ownerId))) {
-      map.set(Number(ownerId), { userId: Number(ownerId), displayName: 'Game Master', isGm: true });
+      map.set(Number(ownerId), {
+        userId: Number(ownerId),
+        displayName: owner?.owner_display_name || owner?.owner_username || 'Game Master',
+        isGm: true,
+      });
     }
     return Array.from(map.values());
   });
@@ -642,6 +651,9 @@ export class GameRoomPage implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     const id = Number(this.route.snapshot.paramMap.get('sessionId'));
     this.sessionId.set(id);
+    this.selectedDmPeerId.set(0);
+    this.chatChannel.set('ic');
+    this.unreadDms.set(0);
 
     const [sesRes, charRes] = await Promise.all([
       firstValueFrom(this.api.get<GameSession>(`/sessions/${id}`)),
