@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_campaign_discovery ON campaigns (status, visibili
 CREATE INDEX IF NOT EXISTS idx_campaign_owner ON campaigns (owner_id, status);
 CREATE INDEX IF NOT EXISTS idx_campaign_search ON campaigns USING GIN (to_tsvector('english', COALESCE(title, '') || ' ' || COALESCE(description, '')));
 
-CREATE TRIGGER trg_campaigns_updated_at
+CREATE OR REPLACE TRIGGER trg_campaigns_updated_at
   BEFORE UPDATE ON campaigns
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 

@@ -16,15 +16,20 @@ CREATE TABLE IF NOT EXISTS characters (
 
 CREATE INDEX IF NOT EXISTS idx_char_user ON characters (user_id, deleted_at);
 
-CREATE TRIGGER trg_characters_updated_at
+CREATE OR REPLACE TRIGGER trg_characters_updated_at
   BEFORE UPDATE ON characters
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
-ALTER TABLE campaign_members
-  ADD CONSTRAINT fk_member_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE SET NULL;
-
-ALTER TABLE applications
-  ADD CONSTRAINT fk_app_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE SET NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_member_character') THEN
+    ALTER TABLE campaign_members
+      ADD CONSTRAINT fk_member_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE SET NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_app_character') THEN
+    ALTER TABLE applications
+      ADD CONSTRAINT fk_app_character FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE SET NULL;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS character_attributes (
   id           BIGSERIAL PRIMARY KEY,

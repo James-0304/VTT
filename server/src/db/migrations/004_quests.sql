@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS quests (
 
 CREATE INDEX IF NOT EXISTS idx_quest_board ON quests (campaign_id, status);
 
-CREATE TRIGGER trg_quests_updated_at
+CREATE OR REPLACE TRIGGER trg_quests_updated_at
   BEFORE UPDATE ON quests
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS scenes (
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TRIGGER trg_scenes_updated_at
+CREATE OR REPLACE TRIGGER trg_scenes_updated_at
   BEFORE UPDATE ON scenes
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -57,6 +57,6 @@ CREATE TABLE IF NOT EXISTS gm_notes (
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TRIGGER trg_gm_notes_updated_at
+CREATE OR REPLACE TRIGGER trg_gm_notes_updated_at
   BEFORE UPDATE ON gm_notes
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
